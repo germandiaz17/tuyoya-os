@@ -1,0 +1,791 @@
+"""Dropi's official MCP server (https://mcp.dropi.co/mcp) as TuyOS's way to talk to Dropi.
+
+CONTRACT (other modules code against exactly this; keep the names and signatures):
+
+- `McpToolResult`: what one tool call returned.
+- `DropiMcpSession`: `configured`, `call_tool(name, arguments)`, `list_tools()`.
+- `get_dropi_mcp()`: the process-wide session.
+
+Auth: the OAuth login stored by `app.services.mcp_oauth` (preferred) or the static
+DROPI_MCP_TOKEN. One streamable-HTTP connection per call; `open()` shares one connection
+between several calls.
+"""
+
+import asyncio
+import json
+import logging
+import re
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.config import Settings, get_settings
+from app.services import alerts
+from app.services.dropi_errors import (
+    DropiAuthError,
+    DropiError,
+    DropiRejected,
+    DropiUnavailable,
+    safe_error,
+)
+from app.services.mcp_oauth import McpOAuth, McpOAuthError
+
+log = logging.getLogger(__name__)
+
+CALL_TIMEOUT = 30  # seconds for connect + call
+
+
+@dataclass(slots=True)
+class McpToolResult:
+    tool: str  # Dropi MCP tool name, e.g. "quote_shipping"
+    text: str  # the tool's text output as Dropi returned it
+    data: Any = None  # structured content (or the parsed text) when available
+    is_error: bool = False
+    ms: int = 0  # round-trip time
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+class DropiMcpError(RuntimeError):
+    """The MCP server could not be reached or refused us (message safe to show).
+
+    `kind`: "auth" (dead session), "timeout", "network", or "rejected" (Dropi answered with a
+    JSON-RPC error: do not retry). `detail` is a sanitized text for the panel."""
+
+    def __init__(self, message: str, kind: str = "network", detail: str = "") -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.detail = detail
+
+
+# True while a "Dropi desconectado" alert raised by a failed call is waiting for a good call.
+_auth_alert_raised = False
+
+
+class McpUnauthorized(RuntimeError):
+    """The MCP endpoint answered 401 (the SDK hides the status behind a generic error)."""
+
+
+# --- TOON parser ---------------------------------------------------------------------------
+
+_NUMBER = re.compile(r"^-?(0|[1-9]\d*)(\.\d+)?$")
+_TABLE = re.compile(r"^(?P<key>.+?)\[(?P<n>\d+)\](?:\{(?P<cols>[^}]*)\})?:\s*(?P<rest>.*)$")
+
+
+def _unquote(text: str) -> str:
+    body = text[1:-1]
+    out, i = [], 0
+    escapes = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
+    while i < len(body):
+        if body[i] == "\\" and i + 1 < len(body):
+            out.append(escapes.get(body[i + 1], body[i + 1]))
+            i += 2
+        elif body[i] == '"' and body[i + 1 : i + 2] == '"':  # CSV style ""
+            out.append('"')
+            i += 2
+        else:
+            out.append(body[i])
+            i += 1
+    return "".join(out)
+
+
+def _scalar(raw: str) -> Any:
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        return _unquote(text)
+    if text == "null":
+        return None
+    if text == "true":
+        return True
+    if text == "false":
+        return False
+    if _NUMBER.match(text):
+        return float(text) if "." in text else int(text)
+    return text
+
+
+def _split_row(line: str) -> list[str]:
+    cells, buf, quoted, i = [], [], False, 0
+    while i < len(line):
+        ch = line[i]
+        if quoted:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < len(line):
+                buf.append(line[i + 1])
+                i += 1
+            elif ch == '"':
+                quoted = False
+        elif ch == '"':
+            quoted = True
+            buf.append(ch)
+        elif ch == ",":
+            cells.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    cells.append("".join(buf))
+    return cells
+
+
+def _key(raw: str) -> str:
+    raw = raw.strip()
+    return _unquote(raw) if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"' else raw
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _parse_block(lines: list[str], i: int, indent: int) -> tuple[dict[str, Any], int]:
+    result: dict[str, Any] = {}
+    while i < len(lines):
+        line = lines[i]
+        level = _indent(line)
+        if level < indent:
+            break
+        if level > indent:  # stray deeper line without a parent: skip it
+            i += 1
+            continue
+        content = line.strip()
+        table = _TABLE.match(content)
+        if table:
+            n, rest = int(table["n"]), table["rest"].strip()
+            key = _key(table["key"])
+            i += 1
+            if table["cols"] is not None:
+                cols = [_key(c) for c in _split_row(table["cols"])]
+                rows = []
+                while i < len(lines) and len(rows) < n and _indent(lines[i]) > indent:
+                    cells = [_scalar(c) for c in _split_row(lines[i].strip())]
+                    cells += [None] * (len(cols) - len(cells))
+                    rows.append(dict(zip(cols, cells, strict=False)))
+                    i += 1
+                result[key] = rows
+            elif rest:  # inline primitive array: tags[2]: a,b
+                result[key] = [_scalar(c) for c in _split_row(rest)]
+            else:  # list of primitives, one per "- " line
+                items = []
+                while i < len(lines) and _indent(lines[i]) > indent and len(items) < n:
+                    items.append(_scalar(lines[i].strip().removeprefix("- ")))
+                    i += 1
+                result[key] = items
+            continue
+        # key: value, or key: followed by an indented block
+        if content.startswith('"'):
+            end = content.find('"', 1)
+            while end != -1 and content[end - 1] == "\\":
+                end = content.find('"', end + 1)
+            colon = content.find(":", end) if end != -1 else -1
+        else:
+            colon = content.find(":")
+        if colon == -1:
+            i += 1  # free text without a key (e.g. a plain message): ignore
+            continue
+        key, value = _key(content[:colon]), content[colon + 1 :].strip()
+        i += 1
+        if value:
+            result[key] = _scalar(value)
+        elif i < len(lines) and _indent(lines[i]) > indent:
+            result[key], i = _parse_block(lines, i, _indent(lines[i]))
+        else:
+            result[key] = {}
+    return result, i
+
+
+def parse_toon(text: str) -> dict[str, Any]:
+    """Parse the text format Dropi's MCP returns (`key: value`, 2-space nesting, and tables
+    `name[N]{col,col}:` followed by N indented CSV rows) into dicts and lists of dicts."""
+    stripped = (text or "").strip()
+    if stripped.startswith(("{", "[")):  # some servers return plain JSON
+        try:
+            parsed = json.loads(stripped)
+            return parsed if isinstance(parsed, dict) else {"items": parsed}
+        except ValueError:
+            pass
+    lines = [ln.rstrip() for ln in (text or "").splitlines() if ln.strip()]
+    result, _ = _parse_block(lines, 0, _indent(lines[0]) if lines else 0)
+    return result
+
+
+# --- connection ----------------------------------------------------------------------------
+
+Connector = Callable[[str, str], AbstractAsyncContextManager[Any]]
+_connector: Connector | None = None
+
+
+def set_connector(connector: Connector | None) -> None:
+    """Tests inject a fake `(url, token) -> async context manager yielding a ClientSession`."""
+    global _connector
+    _connector = connector
+
+
+@asynccontextmanager
+async def _sdk_connector(url: str, token: str) -> AsyncIterator[Any]:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+    headers = {"Authorization": f"Bearer {token}"}
+    statuses: list[int] = []
+
+    async def remember_status(response: Any) -> None:
+        statuses.append(response.status_code)
+
+    async with create_mcp_http_client(headers=headers) as http:
+        http.event_hooks["response"].append(remember_status)
+        try:
+            async with streamable_http_client(url, http_client=http) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    yield session
+        except BaseException as exc:
+            if 401 in statuses and not isinstance(exc, McpUnauthorized):
+                raise McpUnauthorized("401") from exc
+            raise
+
+
+def _walk(exc: BaseException) -> list[BaseException]:
+    found, stack = [], [exc]
+    while stack:
+        current = stack.pop()
+        found.append(current)
+        stack.extend(getattr(current, "exceptions", ()) or ())
+        for nxt in (current.__cause__, current.__context__):
+            if nxt is not None and nxt not in found:
+                stack.append(nxt)
+    return found
+
+
+def _rpc_error(exc: BaseException) -> Any | None:
+    """The JSON-RPC error carried by `exc` (MCPError / McpError), found by duck typing."""
+    error = getattr(exc, "error", None)
+    if error is not None and hasattr(error, "code") and hasattr(error, "message"):
+        return error
+    return None
+
+
+def _rejection(exc: BaseException) -> DropiMcpError | None:
+    for item in _walk(exc):
+        error = _rpc_error(item)
+        if error is None:
+            continue
+        message = str(error.message)
+        data = getattr(error, "data", None)
+        detail = f"{message} (código {error.code})"
+        if data:
+            try:
+                detail += " · " + json.dumps(data, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                detail += f" · {data}"
+        return DropiMcpError(
+            f"Dropi respondió con error: {message}", kind="rejected", detail=safe_error(detail)
+        )
+    return None
+
+
+def _is_unauthorized(exc: BaseException) -> bool:
+    for item in _walk(exc):
+        if isinstance(item, McpUnauthorized):
+            return True
+        response = getattr(item, "response", None)
+        if getattr(response, "status_code", None) == 401:
+            return True
+        if _rpc_error(item) is not None:
+            continue  # Dropi answered: its message may contain "401" by chance
+        text = str(item).lower()
+        if "401" in text or "unauthorized" in text:
+            return True
+    return False
+
+
+def _to_result(name: str, raw: Any, ms: int) -> McpToolResult:
+    text = "\n".join(
+        c.text
+        for c in (getattr(raw, "content", None) or [])
+        if getattr(c, "text", None) is not None
+    )
+    structured = getattr(raw, "structured_content", None)
+    data = structured
+    if isinstance(data, dict) and set(data) == {"result"} and isinstance(data["result"], str):
+        data = None  # a plain-text tool wrapped by the SDK: parse the text instead
+    if data is None and text:
+        try:
+            data = parse_toon(text)
+        except Exception:  # an unparseable text still goes back as text
+            data = None
+    return McpToolResult(
+        tool=name, text=text, data=data, is_error=bool(getattr(raw, "is_error", False)), ms=ms
+    )
+
+
+class OpenConnection:
+    """One live connection that several calls share (`async with session.open() as conn`)."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> McpToolResult:
+        started = time.monotonic()
+        raw = await self._client.call_tool(name, arguments)
+        return _to_result(name, raw, int((time.monotonic() - started) * 1000))
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        listed = await self._client.list_tools()
+        return [
+            {"name": t.name, "description": (getattr(t, "description", "") or "")}
+            for t in listed.tools
+        ]
+
+
+class DropiMcpSession:
+    """Calls tools on Dropi's MCP server with the connected account."""
+
+    def __init__(self, oauth: McpOAuth | None = None, settings: Settings | None = None) -> None:
+        self._settings = settings
+        self._oauth = oauth or McpOAuth(settings)
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings or get_settings()
+
+    @property
+    def oauth(self) -> McpOAuth:
+        return self._oauth
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.settings.dropi_mcp_token) or self._oauth.connected_sync()
+
+    async def _token(self) -> str:
+        try:
+            token = await self._oauth.access_token()
+        except McpOAuthError as exc:
+            if not self.settings.dropi_mcp_token:
+                raise DropiMcpError(str(exc), kind="auth", detail=safe_error(exc)) from exc
+            token = None  # the login died: fall back to the static token
+        token = token or self.settings.dropi_mcp_token
+        if not token:
+            raise DropiMcpError("Dropi no está conectado", kind="auth")
+        return token
+
+    def _connect(self, token: str) -> AbstractAsyncContextManager[Any]:
+        return (_connector or _sdk_connector)(self.settings.dropi_mcp_url, token)
+
+    @asynccontextmanager
+    async def open(self) -> AsyncIterator[OpenConnection]:
+        async with self._connect(await self._token()) as client:
+            yield OpenConnection(client)
+
+    async def _run(self, action: Callable[[OpenConnection], Any]) -> Any:
+        global _auth_alert_raised
+        try:
+            result = await self._run_once(action)
+        except DropiMcpError as exc:
+            if exc.kind == "auth":
+                await self._alert_dead_session(str(exc))
+            raise
+        if _auth_alert_raised:
+            _auth_alert_raised = False
+            await alerts.clear_alert("dropi", session_factory=self._alert_factory())
+        return result
+
+    def _alert_factory(self) -> Any:
+        return getattr(self._oauth, "_factory", None)
+
+    async def _alert_dead_session(self, message: str) -> None:
+        global _auth_alert_raised
+        try:
+            await alerts.raise_alert(
+                "dropi", message, session_factory=self._alert_factory(), settings=self._settings
+            )
+            _auth_alert_raised = True
+        except Exception:  # noqa: BLE001
+            log.exception("could not raise the dropi alert")
+
+    async def _run_once(self, action: Callable[[OpenConnection], Any]) -> Any:
+        for attempt in (1, 2):
+            try:
+                async with asyncio.timeout(CALL_TIMEOUT):
+                    async with self.open() as conn:
+                        return await action(conn)
+            except DropiMcpError:
+                raise
+            except TimeoutError as exc:
+                raise DropiMcpError(
+                    "Dropi tardó demasiado en responder", kind="timeout"
+                ) from exc
+            except BaseException as exc:
+                if isinstance(exc, asyncio.CancelledError | KeyboardInterrupt):
+                    raise
+                if _is_unauthorized(exc):
+                    if attempt == 1:
+                        try:
+                            await self._oauth.refresh(force=True)
+                            continue
+                        except McpOAuthError:
+                            pass  # static token or dead login: report below
+                    raise DropiMcpError(
+                        "Dropi rechazó la sesión (401); vuelve a conectar", kind="auth"
+                    ) from exc
+                rejected = _rejection(exc)
+                if rejected is not None:
+                    raise rejected from exc  # Dropi said no: asking again will not change it
+                raise DropiMcpError(
+                    f"No pude hablar con Dropi: {type(exc).__name__}: {str(exc)[:120]}",
+                    kind="network",
+                    detail=safe_error(exc),
+                ) from exc
+        raise DropiMcpError("Dropi no respondió")  # pragma: no cover
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> McpToolResult:
+        return await self._run(lambda conn: conn.call_tool(name, arguments))
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        return await self._run(lambda conn: conn.list_tools())
+
+
+_session: DropiMcpSession | None = None
+
+
+def get_dropi_mcp() -> DropiMcpSession:
+    global _session
+    if _session is None:
+        _session = DropiMcpSession()
+    return _session
+
+
+# --- DropiClient on top of the MCP ---------------------------------------------------------
+
+
+def _fold(text: str) -> str:
+    import unicodedata
+
+    base = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", base).strip().lower()
+
+
+def _digits(phone: str) -> str:
+    """National number: digits only, without the country code (Colombian mobiles have 10)."""
+    digits = re.sub(r"\D", "", str(phone or ""))
+    return digits[-10:] if len(digits) > 10 else digits
+
+
+def _rows(data: Any, *keys: str) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    for key in (*keys, "items"):
+        value = data.get(key)
+        if isinstance(value, list):
+            return [r for r in value if isinstance(r, dict)]
+    return []
+
+
+def _num(value: Any) -> float | None:
+    try:
+        return None if value is None or value == "" else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _leaves(data: Any) -> list[str]:
+    if isinstance(data, dict):
+        return [leaf for value in data.values() for leaf in _leaves(value)]
+    if isinstance(data, list):
+        return [leaf for value in data for leaf in _leaves(value)]
+    return [] if data is None else [str(data)]
+
+
+def _error_detail(result: McpToolResult) -> str:
+    """What Dropi said about a failed call: its text, plus its structured data when that adds
+    something. Sanitized and capped at 500 characters."""
+    text = (result.text or "").strip()
+    data = result.data
+    extra = ""
+    if isinstance(data, dict) and data:
+        try:
+            dumped = json.dumps(data, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            dumped = str(data)
+        if not text:
+            extra = dumped
+        elif any(leaf and leaf not in text for leaf in _leaves(data)):
+            extra = dumped[:200]
+    if text and extra:
+        return safe_error(f"{text} · {extra}", 500)
+    return safe_error(text or extra or "sin respuesta", 500)
+
+
+class McpDropi:
+    """`DropiClient` backed by Dropi's MCP tools (the connected Dropi account)."""
+
+    def __init__(self, session: DropiMcpSession | None = None, settings: Settings | None = None):
+        self._session = session or get_dropi_mcp()
+        self._settings = settings
+
+    @property
+    def configured(self) -> bool:
+        return self._session.configured
+
+    async def _call(self, name: str, args: dict[str, Any]) -> McpToolResult:
+        try:
+            return await self._session.call_tool(name, args)
+        except DropiMcpError as exc:
+            if exc.kind == "auth":
+                raise DropiAuthError(str(exc)) from exc
+            if exc.kind == "rejected":
+                raise DropiRejected(str(exc), exc.detail) from exc
+            raise DropiUnavailable(str(exc)) from exc
+
+    # --- orders ---------------------------------------------------------------------------
+
+    async def get_orders(self, dropi_ids: list[str]):
+        from app.services.dropi import DropiOrder
+        found: list[DropiOrder] = []
+        for dropi_id in dropi_ids:
+            try:
+                result = await self._call("get_order", {"id": str(dropi_id)})
+            except DropiError as exc:
+                log.warning("dropi mcp get_order %s: %s", dropi_id, exc)
+                continue
+            data = result.data
+            if result.is_error or not isinstance(data, dict) or not data.get("status"):
+                log.warning("dropi mcp get_order %s: unexpected answer", dropi_id)
+                continue
+            tracking = str(data["tracking_code"]) if data.get("tracking_code") else None
+            carrier = data.get("shipping_company") or data.get("carrier") or None
+            if tracking and not carrier:
+                carrier = await self._carrier_from_list(str(dropi_id), data.get("created_at"))
+            found.append(
+                DropiOrder(
+                    dropi_id=str(data.get("order_id") or dropi_id),
+                    status=str(data["status"]),
+                    tracking_code=tracking,
+                    carrier=str(carrier) if carrier else None,
+                )
+            )
+        return found
+
+    async def _carrier_from_list(self, dropi_id: str, created_at: Any) -> str | None:
+        """get_order has no carrier: list_orders does (shipping_company)."""
+        from datetime import date, timedelta
+
+        try:
+            created = date.fromisoformat(str(created_at)[:10])
+        except ValueError:
+            created = date.today() - timedelta(days=60)
+        args = {
+            "text_to_search": dropi_id,
+            "from": created.isoformat(),
+            "until": (date.today() + timedelta(days=1)).isoformat(),
+        }
+        try:
+            result = await self._call("list_orders", args)
+        except DropiError:
+            return None
+        for row in _rows(result.data):
+            if str(row.get("order_id")) == dropi_id and row.get("shipping_company"):
+                return str(row["shipping_company"])
+        return None
+
+    async def wallet_balance(self) -> int | None:
+        return None  # the MCP has no wallet tool
+
+    async def find_orders(self, phone: str, name: str = "", days: int = 10):
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+
+        from app.services.dropi import DropiOrder
+
+        settings = self._settings or get_settings()
+        today = datetime.now(ZoneInfo(settings.timezone)).date()
+        window = {
+            "from": (today - timedelta(days=min(max(days, 1), 90))).isoformat(),
+            "until": (today + timedelta(days=1)).isoformat(),
+        }
+        national = _digits(phone)
+        terms = [t for t in (national, name.strip()) if t]
+        for term in terms:
+            result = await self._call("list_orders", {"text_to_search": term, **window})
+            if result.is_error:
+                continue
+            rows = _rows(result.data)
+            if national:
+                rows = [r for r in rows if _digits(r.get("customer_phone", "")) == national]
+            if rows:
+                return [
+                    DropiOrder(
+                        dropi_id=str(r.get("order_id")),
+                        status=str(r.get("status") or ""),
+                        tracking_code=None,
+                        carrier=str(r["shipping_company"]) if r.get("shipping_company") else None,
+                    )
+                    for r in rows
+                    if r.get("order_id") is not None
+                ]
+        return []
+
+    async def create_order(self, request):
+        from app.services.dropi import DropiCreated
+        city, state = request.city.upper(), request.department.upper()
+        try:  # E3.7: send Dropi's own spelling of the city and department
+            target = await self._resolve_city(request.city, request.department)
+            if target and target.get("name"):
+                city = str(target["name"])
+                state = await self._department_name(target.get("department_id")) or state
+        except Exception:  # noqa: BLE001
+            log.warning("dropi mcp create_order: could not resolve the city", exc_info=True)
+        args: dict[str, Any] = {
+            "name": request.name,
+            "surname": request.surname,
+            "dir": request.address,
+            "state": state,
+            "city": city,
+            "phone": request.phone,
+            "rate_type": request.rate_type,
+            "products": [
+                _order_line(p) for p in request.products
+            ],
+            "shop_order_number": request.shop_order_number,
+            "notes": f"Pedido Shopify {request.shop_order_number} · TuyOS",
+        }
+        if request.carrier_id:
+            args["distribution_company_id"] = request.carrier_id
+        result = await self._call("create_order", args)
+        data = result.data if isinstance(result.data, dict) else {}
+        if result.is_error or not data.get("order_id"):
+            detail = _error_detail(result)
+            raise DropiRejected(f"Dropi no creó el pedido: {detail[:120]}", detail=detail)
+        return DropiCreated(dropi_id=str(data["order_id"]), status=str(data.get("status") or ""))
+
+    # --- risk -----------------------------------------------------------------------------
+
+    async def fingerprint(self, phone: str):
+        from app.services.dropi import Fingerprint
+        try:
+            result = await self._call("get_customer_fingerprint_profile", {"phone": _digits(phone)})
+        except DropiError as exc:
+            log.warning("dropi mcp fingerprint: %s", exc)
+            return None
+        data = result.data
+        if result.is_error or not isinstance(data, dict):
+            return None
+        delivery, returns = (
+            _num(data.get("delivery_probability")),
+            _num(data.get("return_probability")),
+        )
+        if delivery is None and returns is None:  # "No se encontró huella ..."
+            return None
+        return Fingerprint(
+            delivery_probability=int(delivery or 0),
+            return_probability=int(returns or 0),
+            risk_label=str(data.get("risk_label") or ""),
+        )
+
+    # --- freight --------------------------------------------------------------------------
+
+    async def _resolve_city(
+        self, city: str, department: str, result: McpToolResult | None = None
+    ) -> dict[str, Any] | None:
+        if result is None:
+            result = await self._call("search_cities", {"name": city})
+        cities = _rows(result.data)
+        exact = [c for c in cities if _fold(c.get("name", "")) == _fold(city)] or cities
+        if len(exact) > 1 and department:
+            departments = await self._call("list_departments", {})
+            wanted = next(
+                (
+                    d.get("id")
+                    for d in _rows(departments.data, "departments")
+                    if _fold(d.get("name", "")) == _fold(department)
+                ),
+                None,
+            )
+            matching = [c for c in exact if wanted is not None and c.get("department_id") == wanted]
+            exact = matching or exact
+        return exact[0] if exact else None
+
+    async def _department_name(self, department_id: Any) -> str | None:
+        if department_id is None:
+            return None
+        result = await self._call("list_departments", {})
+        return next(
+            (
+                str(d["name"])
+                for d in _rows(result.data, "departments")
+                if d.get("id") == department_id and d.get("name")
+            ),
+            None,
+        )
+
+    async def _carrier_ids(self) -> dict[str, int]:
+        try:
+            result = await self._call("list_carriers", {})
+        except Exception:
+            return {}
+        ids: dict[str, int] = {}
+        for row in _rows(result.data, "carriers"):
+            name, ident = row.get("name") or row.get("carrier"), row.get("id")
+            if name and isinstance(ident, int):
+                ids[_fold(name)] = ident
+        return ids
+
+    async def quote_shipping(self, city: str, department: str, products: list[dict]):
+        from app.services.dropi import CarrierQuote
+
+        found = await self._call("search_cities", {"name": city})
+        if found.is_error:
+            detail = _error_detail(found)
+            raise DropiRejected(f"search_cities: {detail[:120]}", detail=detail)
+        target = await self._resolve_city(city, department, found)
+        if target is None:
+            return []
+        result = await self._call(
+            "quote_shipping",
+            {
+                "destination_city": {
+                    "id": target.get("id"),
+                    "dane_code": str(target.get("cod_dane") or ""),
+                    "zip_code": str(target.get("zip_code")) if target.get("zip_code") else None,
+                },
+                "products": [_quote_line(p) for p in products],
+                "cash_on_delivery": True,
+            },
+        )
+        if result.is_error or not (
+            isinstance(result.data, dict) and ("carriers" in result.data or "items" in result.data)
+        ):
+            detail = _error_detail(result)
+            raise DropiRejected(f"quote_shipping: {detail[:120]}", detail=detail)
+        rows = _rows(result.data, "carriers")
+        usable = [
+            r for r in rows if not r.get("error") and _num(r.get("shipping_cost")) is not None
+        ]
+        if not usable:
+            return []
+        ids = await self._carrier_ids()
+        return [
+            CarrierQuote(
+                carrier=str(r["carrier"]),
+                cost=float(_num(r["shipping_cost"]) or 0) + (_num(r.get("insurance")) or 0),
+                carrier_id=ids.get(_fold(r["carrier"])),
+            )
+            for r in usable
+        ]
+
+
+def _quote_line(p: dict) -> dict:
+    """quote_shipping product: VARIABLE with its variation when the product has sizes/colors."""
+    line = {"id": int(p["id"]), "type": "SIMPLE", "quantity": int(p["quantity"]),
+            "price": int(p["price"])}
+    if p.get("variation_id"):
+        line["type"] = "VARIABLE"
+        line["variation_id"] = int(p["variation_id"])
+    return line
+
+
+def _order_line(p: dict) -> dict:
+    line = {"id": int(p["id"]), "price": int(p["price"]), "quantity": int(p["quantity"])}
+    if p.get("variation_id"):
+        line["variation_id"] = int(p["variation_id"])
+    return line

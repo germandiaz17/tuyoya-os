@@ -1,0 +1,871 @@
+"""Background worker (arq). Run with: arq app.worker.WorkerSettings
+
+Every new order goes through the validation rules (R1, R2, R5) and ends up as
+validated / needs_info / exception. Validated orders get the WhatsApp confirmation template
+(respecting quiet hours); orders missing data get a request for it. Customer replies are read by
+the chat assistant, which fills in the data and keeps asking until the order is complete.
+Dropi dispatch comes next.
+"""
+
+import logging
+import time
+from datetime import UTC, datetime, timedelta
+
+from arq import cron
+from arq.connections import RedisSettings
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from app.config import get_settings
+from app.db import SessionLocal
+from app.models import Message, MessageDirection, Order, OrderStatus, Setting
+from app.services.assistant import STATUS_LABELS, ToolsCtx, get_assistant, history
+from app.services.conversations import ASSISTED, ack_text, missing_info_text
+from app.services.dispatch import build_request
+from app.services.dropi import DropiOrder, active_dropi_mcp, get_dropi
+from app.services.dropi_errors import DropiAuthError, DropiRejected, DropiUnavailable, safe_error
+from app.services.dropi_mcp import get_dropi_mcp
+from app.services.dropi_status import (
+    CONFIRM_IN_DROPI,
+    PENDING_CONFIRMATION,
+    classify,
+    normalize,
+)
+from app.services.orders import add_event, set_status
+from app.services.push import notify_attention
+from app.services.review import missing_for, review
+from app.services.risk import _national, assess
+from app.services.schedule import next_send_time
+from app.services.shipments import apply_shipment
+from app.services.sweep import run_sweep, sync_shipments
+from app.services.templates import CONFIRMATION, MISSING_INFO, REMINDER, get_template
+from app.services.whatsapp import WhatsAppError, get_whatsapp
+
+log = logging.getLogger(__name__)
+
+
+async def _follow_up(ctx: dict, order_id: int, status: OrderStatus, tag: str = "") -> None:
+    """Queue the next step for an order that has just been (re)validated."""
+    redis = ctx.get("redis")
+    if redis is None:
+        return
+    job = {OrderStatus.VALIDATED: "send_confirmation", OrderStatus.NEEDS_INFO: "send_missing_info"}
+    name = job.get(status)
+    if name:
+        await redis.enqueue_job(name, order_id, _job_id=f"{name}:{order_id}{tag}")
+
+
+async def process_new_order(ctx: dict, order_id: int) -> str:
+    async with SessionLocal() as session:
+        query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
+        order = (await session.execute(query)).scalar_one_or_none()
+        if order is None:
+            log.warning("order %s not found", order_id)
+            return "missing"
+        if order.status != OrderStatus.RECEIVED:
+            return "skipped"  # already handled (e.g. job retried)
+        status = review(order, get_settings())
+        await session.commit()
+        log.info("order %s (%s) -> %s", order.id, order.shopify_name, status)
+
+    await _follow_up(ctx, order_id, status)
+    return str(status)
+
+
+async def revalidate_order(ctx: dict, order_id: int, token: str = "") -> str:
+    """Re-run the rules after the data changed (panel edit or Shopify update)."""
+    async with SessionLocal() as session:
+        query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
+        order = (await session.execute(query)).scalar_one_or_none()
+        if order is None or order.status not in (OrderStatus.NEEDS_INFO, OrderStatus.EXCEPTION):
+            return "skipped"
+        status = review(order, get_settings())
+        await session.commit()
+
+    await _follow_up(ctx, order_id, status, tag=f":r{token}")
+    return str(status)
+
+
+async def send_missing_info(ctx: dict, order_id: int) -> str:
+    """Ask the customer, by WhatsApp, for the data the order lacks (R2/R5)."""
+    settings = get_settings()
+    now = datetime.now(UTC)
+    send_at = next_send_time(
+        now, settings.timezone, settings.quiet_before_hour, settings.quiet_after_hour
+    )
+    if send_at > now and ctx.get("redis") is not None:
+        await ctx["redis"].enqueue_job(
+            "send_missing_info",
+            order_id,
+            _job_id=f"send_missing_info:{order_id}:{send_at:%Y%m%d%H}",
+            _defer_until=send_at,
+        )
+        return "deferred"
+
+    async with SessionLocal() as session:
+        # Row lock: a Shopify update can queue a second job for the same order at the same
+        # moment; the lock makes the second one see the first one's event and skip.
+        query = (
+            select(Order)
+            .where(Order.id == order_id)
+            .options(selectinload(Order.events))
+            .with_for_update(of=Order)
+        )
+        order = (await session.execute(query)).scalar_one_or_none()
+        if order is None or order.status != OrderStatus.NEEDS_INFO:
+            return "skipped"
+        fields = next(
+            (e.data.get("fields") for e in reversed(order.events) if e.type == "missing_data"), []
+        )
+        if not order.phone:
+            set_status(order, OrderStatus.EXCEPTION, "R5: sin teléfono, no se puede escribir")
+            await session.commit()
+            return "no_phone"
+        asked = [e.data.get("fields") for e in order.events if e.type == "missing_data_requested"]
+        if fields in asked:
+            return "skipped"  # already asked for exactly this
+        whatsapp = get_whatsapp()
+        if not whatsapp.configured:
+            add_event(order, "whatsapp_not_configured", "system", {})
+            await session.commit()
+            return "not_configured"
+
+        template = get_template(settings.whatsapp_template_missing_data, MISSING_INFO)
+        params = template.params(order, fields)
+        try:
+            wamid = await whatsapp.send_template(
+                order.phone,
+                template.name,
+                settings.whatsapp_template_language,
+                params,
+            )
+        except WhatsAppError as exc:
+            add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
+            await session.commit()
+            raise
+        session.add(
+            Message(
+                order_id=order.id,
+                phone=order.phone,
+                direction=MessageDirection.OUTBOUND,
+                template=template.name,
+                body=template.render(params),
+                external_id=wamid,
+                status="sent",
+            )
+        )
+        add_event(order, "missing_data_requested", "system", {"fields": fields})
+        await session.commit()
+        log.info("order %s: missing-data request sent (%s)", order.id, wamid)
+        return "sent"
+
+
+async def send_confirmation(ctx: dict, order_id: int, immediate: bool = False) -> str:
+    """Send the WhatsApp confirmation template, respecting quiet hours.
+
+    `immediate` skips quiet hours: used when answering a customer who is writing right now.
+    """
+    settings = get_settings()
+    now = datetime.now(UTC)
+    send_at = next_send_time(
+        now, settings.timezone, settings.quiet_before_hour, settings.quiet_after_hour
+    )
+    if not immediate and send_at > now and ctx.get("redis") is not None:
+        await ctx["redis"].enqueue_job(
+            "send_confirmation",
+            order_id,
+            _job_id=f"send_confirmation:{order_id}:{send_at:%Y%m%d%H}",
+            _defer_until=send_at,
+        )
+        return "deferred"
+
+    async with SessionLocal() as session:
+        # Row lock: a Shopify update can queue a second job for the same order at the same
+        # moment; the lock makes the second one see the first one's event and skip.
+        query = (
+            select(Order)
+            .where(Order.id == order_id)
+            .options(selectinload(Order.events))
+            .with_for_update(of=Order)
+        )
+        order = (await session.execute(query)).scalar_one_or_none()
+        if order is None or order.status != OrderStatus.VALIDATED or not order.phone:
+            return "skipped"
+        verdict = await assess(order, get_dropi(), settings)
+        if verdict.warning:
+            add_event(order, "risk_warning", "system",
+                      {"rule": "R4", "message": verdict.warning, **verdict.data})
+        if not verdict.ok:
+            add_event(order, "risk_assessed", "system", {"ok": False, **verdict.data})
+            set_status(order, OrderStatus.EXCEPTION, verdict.reason)
+            await session.commit()
+            return "blocked"
+        if "carrier" in verdict.data:
+            add_event(order, "risk_assessed", "system", {"ok": True, **verdict.data})
+        whatsapp = get_whatsapp()
+        if not whatsapp.configured:
+            add_event(order, "whatsapp_not_configured", "system", {})
+            await session.commit()
+            return "not_configured"
+
+        template = get_template(settings.whatsapp_template_confirmation, CONFIRMATION)
+        params = template.params(order)
+        try:
+            wamid = await whatsapp.send_template(
+                order.phone,
+                template.name,
+                settings.whatsapp_template_language,
+                params,
+            )
+        except WhatsAppError as exc:
+            add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
+            await session.commit()
+            raise
+        session.add(
+            Message(
+                order_id=order.id,
+                phone=order.phone,
+                direction=MessageDirection.OUTBOUND,
+                template=template.name,
+                body=template.render(params),
+                external_id=wamid,
+                status="sent",
+            )
+        )
+        set_status(order, OrderStatus.AWAITING_CONFIRMATION, "confirmación enviada por WhatsApp")
+        await session.commit()
+        log.info("order %s: confirmation sent (%s)", order.id, wamid)
+
+    await _schedule_reminders(ctx, order_id)
+    return "sent"
+
+
+async def _schedule_reminders(ctx: dict, order_id: int) -> None:
+    """Queue the reminders and the final escalation, counted from now."""
+    redis = ctx.get("redis")
+    if redis is None:
+        return
+    settings = get_settings()
+    steps = [
+        (1, settings.reminder_first_hours),
+        (2, settings.reminder_second_hours),
+        (3, settings.reminder_expire_hours),
+    ]
+    for step, hours in steps:
+        await redis.enqueue_job(
+            "remind_confirmation",
+            order_id,
+            step,
+            _job_id=f"remind_confirmation:{order_id}:{step}",
+            _defer_by=timedelta(hours=hours),
+        )
+
+
+async def remind_confirmation(ctx: dict, order_id: int, step: int) -> str:
+    """Steps 1 and 2: remind the customer. Step 3: no answer, hand the order to a human."""
+    settings = get_settings()
+    now = datetime.now(UTC)
+    send_at = next_send_time(
+        now, settings.timezone, settings.quiet_before_hour, settings.quiet_after_hour
+    )
+    if step < 3 and send_at > now and ctx.get("redis") is not None:
+        await ctx["redis"].enqueue_job(
+            "remind_confirmation",
+            order_id,
+            step,
+            _job_id=f"remind_confirmation:{order_id}:{step}:{send_at:%Y%m%d%H}",
+            _defer_until=send_at,
+        )
+        return "deferred"
+
+    async with SessionLocal() as session:
+        query = (
+            select(Order)
+            .where(Order.id == order_id)
+            .options(selectinload(Order.events), selectinload(Order.messages))
+        )
+        order = (await session.execute(query)).scalar_one_or_none()
+        if order is None or order.status != OrderStatus.AWAITING_CONFIRMATION:
+            return "skipped"  # confirmed, cancelled, or otherwise handled meanwhile
+
+        if step >= 3:
+            set_status(
+                order,
+                OrderStatus.EXCEPTION,
+                "sin respuesta del cliente tras 2 recordatorios",
+            )
+            await session.commit()
+            return "escalated"
+
+        last_template = max(
+            (m.id for m in order.messages if m.template and m.direction == "outbound"),
+            default=0,
+        )
+        if any(
+            m.direction == MessageDirection.INBOUND and m.id > last_template
+            for m in order.messages
+        ):
+            return "customer_active"  # the customer wrote back; the chat assistant handles it
+        if not order.phone:
+            return "no_phone"
+        whatsapp = get_whatsapp()
+        if not whatsapp.configured:
+            add_event(order, "whatsapp_not_configured", "system", {})
+            await session.commit()
+            return "not_configured"
+
+        template = get_template(settings.whatsapp_template_reminder, REMINDER)
+        params = template.params(order)
+        try:
+            wamid = await whatsapp.send_template(
+                order.phone,
+                template.name,
+                settings.whatsapp_template_language,
+                params,
+            )
+        except WhatsAppError as exc:
+            add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
+            await session.commit()
+            raise
+        session.add(
+            Message(
+                order_id=order.id,
+                phone=order.phone,
+                direction=MessageDirection.OUTBOUND,
+                template=template.name,
+                body=template.render(params),
+                external_id=wamid,
+                status="sent",
+            )
+        )
+        add_event(order, "reminder_sent", "system", {"step": step})
+        await session.commit()
+        log.info("order %s: reminder %s sent (%s)", order.id, step, wamid)
+        return "sent"
+
+
+# ---- chat assistant --------------------------------------------------------------------------
+
+EXCEPTION_ACK = "Gracias por escribirnos. Un asesor revisará tu pedido y te escribirá por aquí."
+CONFIRM_REMINDER = (
+    "Tu pedido está listo para despacho. Para enviarlo, escríbeme *sí* o toca el botón "
+    "*Sí, confirmo* del mensaje anterior. 🙌"
+)
+SITUATIONS = {
+    OrderStatus.NEEDS_INFO: (
+        "Aún faltan estos datos para despachar: {missing}. Pídelos (si el cliente acaba de darlos, "
+        "guárdalos con la herramienta)."
+    ),
+    OrderStatus.AWAITING_CONFIRMATION: (
+        "Los datos están completos y el pedido espera que el cliente confirme. Si dice claramente "
+        "que sí, usa confirmar_pedido. Si pregunta algo, respóndelo y recuérdale que puede "
+        "escribir 'sí' o tocar el botón 'Sí, confirmo' del mensaje anterior."
+    ),
+    OrderStatus.CONFIRMED: (
+        "El cliente ya confirmó y el pedido está por despacharse. Responde su mensaje; si "
+        "pregunta por su envío, consulta el estado."
+    ),
+}
+SHIPPING_SITUATION = (
+    "El pedido ya está en el proceso de envío (estado: {status}). Si pregunta dónde va, consulta "
+    "el estado del envío. Si quiere cambiar la dirección, recoger o reclamar algo, pásalo a "
+    "un asesor."
+)
+
+
+async def answer_customer(ctx: dict, order_id: int, message_id: int) -> str:
+    """Read the customer's latest messages and answer by WhatsApp with the tool-using agent."""
+    settings = get_settings()
+    assistant = get_assistant()
+    whatsapp = get_whatsapp()
+    async with SessionLocal() as session:
+        query = (
+            select(Order)
+            .where(Order.id == order_id)
+            .options(selectinload(Order.events), selectinload(Order.messages))
+        )
+        order = (await session.execute(query)).scalar_one_or_none()
+        if order is None or order.status not in ASSISTED or not order.phone:
+            return "skipped"
+        inbound = [m for m in order.messages if m.direction == MessageDirection.INBOUND]
+        if not inbound or inbound[-1].id != message_id:
+            return "superseded"  # a newer message arrived; its job answers everything
+        if any(
+            e.type == "chat_answered" and e.data.get("message_id") == message_id
+            for e in order.events
+        ):
+            return "skipped"
+        if not assistant.configured or not whatsapp.configured:
+            add_event(order, "assistant_not_configured", "system", {})
+            await session.commit()
+            return "not_configured"
+
+        turns = history(order.messages)
+        missing = missing_for(order, settings)
+        status_before = order.status
+        situation = SITUATIONS.get(status_before) or SHIPPING_SITUATION.format(
+            status=STATUS_LABELS.get(status_before, status_before.value)
+        )
+        situation = situation.format(missing=", ".join(missing) or "ninguno")
+        mcp = active_dropi_mcp() if settings.demo_mode else get_dropi_mcp()
+        tools_ctx = ToolsCtx(order=order, settings=settings, mcp=mcp)
+        try:
+            outcome = await assistant.run(order, turns, missing, situation, tools_ctx)
+        except Exception as exc:  # noqa: BLE001
+            # The model or the network failed: keep what the tools already did and hand over.
+            log.exception("order %s: assistant failed", order.id)
+            add_event(order, "assistant_failed", "system", {"error": str(exc)[:300]})
+            await session.commit()
+            raise
+
+        text: str | None = outcome.text
+        if order.status == OrderStatus.VALIDATED:
+            # Data complete: the confirmation template (with buttons) recaps the order.
+            add_event(order, "chat_answered", "assistant", {"message_id": message_id})
+            await session.commit()
+            if ctx.get("redis") is not None:
+                await ctx["redis"].enqueue_job(
+                    "send_confirmation", order_id, True, _job_id=f"send_confirmation:m{message_id}"
+                )
+            return "validated"
+        if order.status == OrderStatus.EXCEPTION:
+            text = EXCEPTION_ACK
+        elif outcome.confirmed and order.status == OrderStatus.CONFIRMED:
+            text = ack_text(order, "confirm")  # same thank-you as the button
+            add_event(order, "ack_sent", "system", {"kind": "confirm"})
+        elif order.status == OrderStatus.NEEDS_INFO:
+            now_missing = missing_for(order, settings)
+            text = text or missing_info_text(order, now_missing)
+            add_event(order, "missing_data_requested", "assistant", {"fields": now_missing})
+        elif order.status == OrderStatus.AWAITING_CONFIRMATION:
+            text = text or CONFIRM_REMINDER
+
+        if not text:  # shipping / confirmed orders: nothing worth saying
+            add_event(order, "chat_answered", "assistant", {"message_id": message_id})
+            await session.commit()
+            return "no_reply"
+        try:
+            wamid = await whatsapp.send_text(order.phone, text)
+        except WhatsAppError as exc:
+            add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
+            await session.commit()
+            raise
+        session.add(
+            Message(
+                order_id=order.id,
+                phone=order.phone,
+                direction=MessageDirection.OUTBOUND,
+                body=text,
+                external_id=wamid,
+                status="sent",
+            )
+        )
+        add_event(order, "chat_answered", "assistant", {"message_id": message_id})
+        await session.commit()
+        log.info("order %s: answered customer (%s)", order.id, order.status)
+        return str(order.status)
+
+
+async def send_ack(ctx: dict, order_id: int, kind: str) -> str:
+    """Thank the customer right after they confirm or cancel (inside the 24h window)."""
+    async with SessionLocal() as session:
+        query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
+        order = (await session.execute(query)).scalar_one_or_none()
+        if order is None or not order.phone:
+            return "skipped"
+        whatsapp = get_whatsapp()
+        if not whatsapp.configured:
+            return "not_configured"
+        text = ack_text(order, kind)
+        try:
+            wamid = await whatsapp.send_text(order.phone, text)
+        except WhatsAppError as exc:
+            add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
+            await session.commit()
+            raise
+        session.add(
+            Message(
+                order_id=order.id,
+                phone=order.phone,
+                direction=MessageDirection.OUTBOUND,
+                body=text,
+                external_id=wamid,
+                status="sent",
+            )
+        )
+        add_event(order, "ack_sent", "system", {"kind": kind})
+        await session.commit()
+        return "sent"
+
+
+async def _queue_notices(ctx: dict, notices: list[tuple[int, str, str]]) -> None:
+    """Queue customer notices decided by a Dropi sync: (order_id, template, reason)."""
+    redis = ctx.get("redis")
+    if redis is None or not notices:
+        return
+    bucket = int(time.time() // 900)  # one job per notice per 15-minute sync window
+    for order_id, template, reason in notices:
+        await redis.enqueue_job(
+            "send_auto_notice",
+            order_id,
+            template,
+            reason,
+            _job_id=f"auto_notice:{order_id}:{template}:{bucket}",
+        )
+
+
+async def sweep_shipments(ctx: dict) -> str:
+    """Sync shipment statuses from Dropi and store the report for the panel."""
+    dropi = get_dropi()
+    async with SessionLocal() as session:
+        report = await run_sweep(session, dropi, get_whatsapp(), get_settings())
+        row = await session.get(Setting, "last_sweep")
+        if row is None:
+            session.add(Setting(key="last_sweep", value=report))
+        else:
+            row.value = report
+        await session.commit()
+    await _queue_notices(ctx, [tuple(n) for n in report.get("notices", [])])
+    log.info("sweep done (configured=%s)", dropi.configured)
+    return "ok" if dropi.configured else "not_configured"
+
+
+async def sync_statuses(ctx: dict) -> str:
+    """Every 15 minutes: copy Dropi's status of every open order into TuyOS."""
+    dropi = get_dropi()
+    if not dropi.configured:
+        return "not_configured"
+    async with SessionLocal() as session:
+        result = await sync_shipments(session, dropi, settings=get_settings())
+        value = {
+            "at": datetime.now(UTC).isoformat(),
+            "checked": result["checked"],
+            "changed": len(result["changed"]),
+        }
+        row = await session.get(Setting, "last_status_sync")
+        if row is None:
+            session.add(Setting(key="last_status_sync", value=value))
+        else:
+            row.value = value
+        await session.commit()
+    await _queue_notices(ctx, result["notices"])
+    for unknown in result["unknown"]:
+        log.warning("sync: unknown Dropi status %r", unknown)
+    log.info("sync_statuses: %s checked, %s changed", result["checked"], len(result["changed"]))
+    return "ok"
+
+
+def _trace(order: Order, tool: str, args: dict, summary: str, ok: bool, started: float,
+           error: str | None = None) -> None:
+    """Contract 3: every call to Dropi leaves a tool_call event on the order. A failed call
+    carries the (sanitized) error text in `data.error`."""
+    data = {"server": "dropi", "tool": tool, "args": args, "summary": summary[:140], "ok": ok,
+            "ms": int((time.monotonic() - started) * 1000)}
+    if not ok and error:
+        data["error"] = safe_error(error, 500)
+    add_event(order, "tool_call", "dispatch", data)
+
+
+CREATE_MAX_ATTEMPTS = 3
+CREATE_BACKOFF = (timedelta(minutes=2), timedelta(minutes=10))
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _create_retries(order: Order) -> list:
+    """`dropi_create_retry` events since the order was last confirmed (confirming again
+    starts the count over)."""
+    events = list(order.events)
+    start = 0
+    for index, event in enumerate(events):
+        if event.type == "status_changed" and (event.data or {}).get("to") == "confirmed":
+            start = index + 1
+    return [e for e in events[start:] if e.type == "dropi_create_retry"]
+
+
+def _waiting_to_retry(order: Order) -> bool:
+    retries = _create_retries(order)
+    if not retries:
+        return False
+    try:
+        return datetime.fromisoformat(retries[-1].data["retry_after"]) > _now()
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _auth_failed(order: Order, summary: str, tool: str, args: dict, started: float,
+                 error: str) -> None:
+    """The Dropi session is dead: say so once (not every minute). The status does not change."""
+    last = next((e for e in reversed(order.events) if e.type != "tool_call"), None)
+    if last is not None and last.type == "dropi_auth_failed":
+        return  # already reported (traces of the lookups in between do not count)
+    _trace(order, tool, args, summary, False, started, error=error)
+    add_event(order, "dropi_auth_failed", "system", {"error": safe_error(error, 300)})
+
+
+def _follow_dropi_status(order: Order, found: DropiOrder) -> list[tuple[str, str]]:
+    """Move the order to what Dropi says (the single mapping lives in apply_shipment)."""
+    return apply_shipment(
+        order, found.status, found.tracking_code, found.carrier, found.dropi_id, source="dropi"
+    )
+
+
+async def _linked_ids(session, exclude_id: int) -> dict[str, str]:
+    """Dropi ids already linked to a TuyOS order other than `exclude_id` -> its Shopify name."""
+    rows = await session.execute(
+        select(Order.dropi_order_id, Order.shopify_name).where(
+            Order.dropi_order_id.is_not(None), Order.id != exclude_id
+        )
+    )
+    return {dropi_id: name for dropi_id, name in rows}
+
+
+def _link(order: Order, found: DropiOrder) -> list[tuple[str, str]]:
+    """An order for this customer already exists in Dropi (Shopify uploads them on its own):
+    link it instead of creating a duplicate. Returns the notices apply_shipment asks for."""
+    order.dropi_order_id = found.dropi_id
+    add_event(order, "dropi_linked", "dropi", {"dropi_id": found.dropi_id, "status": found.status})
+    return _follow_dropi_status(order, found)
+
+
+async def _recheck_pending(session, dropi, ctx: dict | None = None) -> int:
+    """Orders waiting for the owner to confirm them in Dropi: move on once Dropi did."""
+    query = (
+        select(Order)
+        .where(
+            Order.status == OrderStatus.CONFIRMED,
+            Order.dropi_order_id.is_not(None),
+            Order.status_reason.startswith(CONFIRM_IN_DROPI),
+        )
+        .options(selectinload(Order.events))
+    )
+    waiting = list((await session.execute(query)).scalars())
+    if not waiting:
+        return 0
+    try:
+        found_orders = await dropi.get_orders([o.dropi_order_id for o in waiting])
+        current = {o.dropi_id: o for o in found_orders}
+    except Exception:  # noqa: BLE001
+        log.warning("dispatch: could not re-check Dropi orders", exc_info=True)
+        return 0
+    moved = 0
+    queued: list[tuple[int, str, str]] = []
+    for order in waiting:
+        found = current.get(order.dropi_order_id)
+        if found is None or normalize(found.status) == PENDING_CONFIRMATION:
+            continue
+        add_event(order, "tool_call", "dispatch", {
+            "server": "dropi", "tool": "get_order", "args": {"order_id": order.dropi_order_id},
+            "summary": f"en Dropi: {found.status}"[:140], "ok": True, "ms": 0})
+        notices = _follow_dropi_status(order, found)
+        queued += [(order.id, template, reason) for template, reason in notices]
+        moved += 1
+    if ctx is not None and get_settings().sync_auto_notices:
+        await _queue_notices(ctx, queued)
+    return moved
+
+
+async def dispatch_confirmed(ctx: dict) -> int:
+    """Every minute: for each confirmed order, look for it in Dropi first (Shopify uploads orders
+    on its own) and link it; create it only when it does not exist. Does nothing until Dropi is
+    connected. Returns how many orders were created or linked."""
+    dropi = get_dropi()
+    if not dropi.configured:
+        return 0
+    settings = get_settings()
+    done = 0
+    async with SessionLocal() as session:
+        done += await _recheck_pending(session, dropi, ctx)
+        queued: list[tuple[int, str, str]] = []
+        query = (
+            select(Order)
+            .where(Order.status == OrderStatus.CONFIRMED, Order.dropi_order_id.is_(None))
+            .options(selectinload(Order.events))
+        )
+        for order in (await session.execute(query)).scalars():
+            if _waiting_to_retry(order):
+                continue  # backing off after a transient failure: no calls, no trace
+            phone = _national(order.phone)
+            started = time.monotonic()
+            try:
+                existing = await dropi.find_orders(phone, order.customer_name)
+            except DropiAuthError as exc:
+                _auth_failed(order, f"error: {exc}", "list_orders", {"phone": phone[-4:]},
+                             started, str(exc))
+                continue
+            except Exception as exc:  # noqa: BLE001
+                # Cannot tell whether it exists: do not create (duplicates); try again next minute.
+                last = order.events[-1] if order.events else None
+                if not (last and last.type == "tool_call" and not last.data.get("ok", True)):
+                    _trace(order, "list_orders", {"phone": phone[-4:]}, f"error: {exc}", False,
+                           started)
+                continue
+            _trace(order, "list_orders", {"phone": phone[-4:]},
+                   f"{len(existing)} pedido(s) recientes del cliente", True, started)
+            if existing:
+                live = [o for o in existing if classify(o.status) != OrderStatus.CANCELLED]
+                await session.flush()  # earlier links of this run must be visible below
+                linked = await _linked_ids(session, order.id)
+                free = [o for o in live if o.dropi_id not in linked]
+                if free:
+                    notices = _link(order, free[0])
+                    queued += [(order.id, template, reason) for template, reason in notices]
+                    done += 1
+                elif live:
+                    # Every live Dropi order of this customer already belongs to another order.
+                    other = linked[live[0].dropi_id]
+                    set_status(
+                        order,
+                        OrderStatus.EXCEPTION,
+                        f"posible duplicado de {other} (Dropi {live[0].dropi_id}): "
+                        "decide si se crea",
+                    )
+                else:
+                    set_status(
+                        order,
+                        OrderStatus.EXCEPTION,
+                        f"el pedido {existing[0].dropi_id} está cancelado en Dropi: "
+                        "revisa antes de crear otro",
+                    )
+                continue
+
+            assessed = next(
+                (e.data for e in reversed(order.events) if e.type == "risk_assessed"), {}
+            )
+            request = build_request(order, settings, assessed.get("carrier_id"))
+            if isinstance(request, str):
+                set_status(order, OrderStatus.EXCEPTION, f"no se pudo crear en Dropi: {request}")
+                continue
+            started = time.monotonic()
+            args = {"shop_order_number": request.shop_order_number, "city": request.city}
+            try:
+                result = await dropi.create_order(request)
+            except DropiAuthError as exc:
+                _auth_failed(order, f"error: {exc}", "create_order", args, started, str(exc))
+                continue
+            except DropiUnavailable as exc:
+                # Did Dropi create it before the connection broke? The next attempt asks
+                # list_orders first and links it instead of creating a duplicate.
+                attempt = len(_create_retries(order)) + 1
+                error = safe_error(str(exc), 300)
+                _trace(order, "create_order", args, f"error: {exc}", False, started, error=str(exc))
+                if attempt < CREATE_MAX_ATTEMPTS:
+                    retry_after = _now() + CREATE_BACKOFF[min(attempt, len(CREATE_BACKOFF)) - 1]
+                    add_event(order, "dropi_create_retry", "system", {
+                        "attempt": attempt, "max": CREATE_MAX_ATTEMPTS, "error": error,
+                        "retry_after": retry_after.isoformat()})
+                else:
+                    add_event(order, "dropi_create_failed", "system", {
+                        "kind": "transient", "attempts": attempt, "error": error,
+                        "detail": error})
+                    set_status(
+                        order,
+                        OrderStatus.EXCEPTION,
+                        f"Dropi no respondió tras {CREATE_MAX_ATTEMPTS} intentos: "
+                        "verifica en Dropi que no exista antes de repetir",
+                    )
+                continue
+            except DropiRejected as exc:
+                detail = exc.detail or safe_error(str(exc), 500)
+                _trace(order, "create_order", args, f"error: {exc}", False, started, error=detail)
+                add_event(order, "dropi_create_failed", "system", {
+                    "kind": "rejected", "error": str(exc)[:200], "detail": detail})
+                set_status(
+                    order,
+                    OrderStatus.EXCEPTION,
+                    f"Dropi rechazó el pedido: {detail[:120]}. "
+                    "Revisa datos (ciudad, producto, dirección) y vuelve a confirmar",
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001
+                # The order may or may not exist in Dropi: never retry blindly (duplicates).
+                _trace(order, "create_order", args, f"error: {exc}", False, started,
+                       error=str(exc))
+                add_event(order, "dropi_create_failed", "system", {
+                    "kind": "unknown", "error": safe_error(str(exc), 300),
+                    "detail": safe_error(str(exc), 500)})
+                set_status(
+                    order,
+                    OrderStatus.EXCEPTION,
+                    "falló la creación en Dropi: verifica en Dropi que no exista antes de repetir",
+                )
+                continue
+            _trace(order, "create_order", args, f"pedido {result.dropi_id} creado", True, started)
+            order.dropi_order_id = result.dropi_id
+            order.carrier = assessed.get("carrier") or order.carrier
+            add_event(order, "dropi_created", "dropi", {"dropi_id": result.dropi_id})
+            apply_shipment(
+                order, result.status or "PENDIENTE", dropi_id=result.dropi_id, source="dropi"
+            )
+            done += 1
+        await session.commit()
+    if settings.sync_auto_notices:
+        await _queue_notices(ctx, queued)
+    return done
+
+
+async def push_attention(ctx: dict) -> int:
+    """Every minute: tell the owner's phone about orders that need a decision."""
+    async with SessionLocal() as session:
+        return await notify_attention(session, get_settings())
+
+
+async def send_auto_notice(ctx: dict, order_id: int, template: str, reason: str = "") -> str:
+    """Automatic customer notice after a shipment change (despachado, reparto, novedad, oficina)."""
+    from app.services.notices import NoticeError, already_sent, send_notice
+    from app.services.shipments import (
+        CLOSED,
+        INCIDENT_TEMPLATES,
+        OFFICE_TEMPLATE,
+        office_notice_due,
+        recently_sent,
+    )
+
+    async with SessionLocal() as session:
+        query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
+        order = (await session.execute(query)).scalar_one_or_none()
+        if order is None or order.status in (*CLOSED, OrderStatus.CANCELLED):
+            return "skipped"
+        if template in ("pedido_despachado", "sale_a_reparto") and already_sent(order, template):
+            return "already_sent"
+        if template in INCIDENT_TEMPLATES and recently_sent(order, template):
+            return "already_sent"  # told in the last days, by hand or by an earlier job
+        if template == OFFICE_TEMPLATE and not office_notice_due(order):
+            return "already_sent"  # picked up, or told recently / enough times
+        try:
+            await send_notice(session, get_settings(), order, template, reason, "system")
+        except NoticeError as exc:
+            add_event(order, "notice_failed", "system", {"template": template, "error": exc.detail})
+            await session.commit()
+            return f"failed: {exc.detail}"
+        await session.commit()
+        return "sent"
+
+
+class WorkerSettings:
+    functions = [
+        process_new_order,
+        revalidate_order,
+        send_confirmation,
+        send_missing_info,
+        remind_confirmation,
+        answer_customer,
+        send_ack,
+        sweep_shipments,
+        push_attention,
+        dispatch_confirmed,
+        send_auto_notice,
+        sync_statuses,
+    ]
+    # 08:00 and 19:30 Bogotá (UTC-5, no daylight saving) = 13:00 and 00:30 UTC.
+    cron_jobs = [
+        cron(sweep_shipments, name="sweep_morning", hour=13, minute=0),
+        cron(sweep_shipments, name="sweep_evening", hour=0, minute=30),
+        cron(push_attention, name="push_attention", second=0),
+        cron(dispatch_confirmed, name="dispatch_confirmed", second=30),
+        cron(sync_statuses, name="sync_statuses", minute={0, 15, 30, 45}, second=10),
+    ]
+    redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
+    max_tries = 5

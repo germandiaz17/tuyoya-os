@@ -1,0 +1,174 @@
+"""Demo mode seed: ten orders in ten different states, reached by running the REAL flow
+(upsert_from_shopify, review, risk, WhatsApp confirmation, the customer's answer, dispatch to
+Dropi through the MCP session, Dropi status changes and the sync). No status is written by hand.
+"""
+
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+
+from app.config import get_settings
+from app.models import Order, Setting
+from app.queue import JobQueue, get_queue
+from app.services.demo import (
+    DEMO_SHOPIFY_BASE,
+    DemoCustomer,
+    InlineJobs,
+    advance_dropi,
+    create_store_order,
+    customer_says,
+    run_job,
+)
+from app.services.demo_whatsapp import settle_messages
+
+log = logging.getLogger(__name__)
+
+SEED_KEY = "demo_seed"
+CONFIRM = "Sí, confirmo"
+NOVELTY_REPLY = "Sí, mañana estoy en casa toda la tarde"
+
+
+@dataclass(frozen=True, slots=True)
+class SeedOrder:
+    number: int
+    customer: DemoCustomer
+    product: str
+    scenario: str = "normal"
+    confirms: bool = False  # the customer taps "Sí, confirmo"
+    path: tuple[str, ...] = ()  # Dropi statuses, one sync after each
+    novelty: str = ""  # novelty text sent with the last status
+    late: bool = False  # created after the others (the duplicate)
+
+
+def _c(name: str, phone: str, dept: str, city: str, a1: str, a2: str = "") -> DemoCustomer:
+    return DemoCustomer(name, phone, dept, city, a1, a2)
+
+
+MARCELA = _c("Marcela Torres Díaz", "3000000105", "Atlántico", "Barranquilla",
+             "Calle 76 # 54-30", "Barrio El Prado")
+
+SEED: list[SeedOrder] = [
+    SeedOrder(9001, _c("Laura Gómez Ruiz", "3000000101", "Bogotá D.C.", "Bogotá",
+                       "Carrera 15 # 85-20", "Barrio Chicó"), "candela"),
+    SeedOrder(9002, _c("Andrés Pérez Mora", "3000000102", "Antioquia", "Medellín",
+                       "Calle 10 # 40-25"), "bloom", scenario="faltan_datos"),
+    SeedOrder(9003, _c("Carolina Ríos Peña", "3000000103", "Valle del Cauca", "Cali",
+                       "Avenida 6N # 23-45", "Barrio Granada"), "olla"),
+    SeedOrder(9004, _c("Jorge Castillo Vega", "3000000104", "Santander", "Bucaramanga",
+                       "Carrera 27 # 45-18", "Barrio Cabecera"), "candela", confirms=True),
+    SeedOrder(9005, MARCELA, "bloom", confirms=True, path=("GUIA GENERADA", "EN TRANSITO")),
+    SeedOrder(9006, _c("Diana Herrera Castro", "3000000106", "Antioquia", "Bello",
+                       "Calle 52 # 48-15", "Barrio Niquía"), "candela", confirms=True,
+              path=("GUIA GENERADA", "EN TRANSITO", "NOVEDAD"), novelty="Dirección no encontrada"),
+    SeedOrder(9007, _c("Felipe Rojas León", "3000000107", "Meta", "Villavicencio",
+                       "Carrera 33 # 38-60", "Barrio Barzal"), "olla", confirms=True,
+              path=("GUIA GENERADA", "EN TRANSITO", "PARA RECLAMAR EN OFICINA")),
+    SeedOrder(9008, _c("Paola Méndez Silva", "3000000108", "Cundinamarca", "Soacha",
+                       "Calle 13 # 7-22", "Barrio San Mateo"), "bloom", confirms=True,
+              path=("GUIA GENERADA", "EN TRANSITO", "EN REPARTO", "ENTREGADO")),
+    SeedOrder(9009, MARCELA, "bloom", confirms=True, late=True),
+    SeedOrder(9010, _c("Ricardo Gil Ortiz", "3000000110", "Cundinamarca", "Fusagasugá",
+                       "Carrera 6 # 12-40", "Barrio Centro"), "candela", scenario="shopify_sube",
+              confirms=True),
+]
+
+
+class _SafeQueue:
+    """The seed must not die because Redis is not up yet: deferred jobs are best effort."""
+
+    def __init__(self, queue: JobQueue | None) -> None:
+        self._queue = queue
+
+    async def enqueue(self, function, *args, job_id=None, defer_seconds=None) -> None:
+        if self._queue is None:
+            return
+        try:
+            await self._queue.enqueue(function, *args, job_id=job_id, defer_seconds=defer_seconds)
+        except Exception:  # noqa: BLE001
+            log.warning("demo seed: could not queue %s (is Redis up?)", function)
+
+
+def _factory():
+    import app.db as db
+
+    return db.SessionLocal
+
+
+async def _statuses() -> dict[str, str]:
+    async with _factory()() as session:
+        rows = await session.execute(
+            select(Order.shopify_name, Order.status)
+            .where(Order.shopify_id >= DEMO_SHOPIFY_BASE)
+            .order_by(Order.shopify_id)
+        )
+        return {name: status.value for name, status in rows}
+
+
+async def seed(queue: JobQueue | None = None) -> dict:
+    """Create the demo orders by running the real flow. Does nothing if demo orders exist."""
+    existing = await _statuses()
+    if existing:
+        return {"created": 0, "orders": existing}
+    settings = get_settings()
+    safe = _SafeQueue(queue)
+    jobs = InlineJobs(safe)  # type: ignore[arg-type]
+    by_number: dict[int, int] = {}
+
+    async def create(spec: SeedOrder) -> None:
+        async with _factory()() as session:
+            order = await create_store_order(
+                session, settings, jobs, scenario=spec.scenario, product=spec.product,
+                number=spec.number, customer=spec.customer,
+            )
+            by_number[spec.number] = order.id
+
+    async def confirm(spec: SeedOrder) -> None:
+        async with _factory()() as session:
+            await customer_says(session, settings, jobs, safe, spec.customer.phone, CONFIRM)
+
+    first = [s for s in SEED if not s.late]
+    for spec in first:  # S1: the orders arrive
+        await create(spec)
+    for spec in first:  # S2: customers confirm
+        if spec.confirms:
+            await confirm(spec)
+    await run_job(jobs, "dispatch")  # S3: TuyOS looks in Dropi, then creates or links
+    for spec in first:  # S4: Dropi moves the shipments, TuyOS syncs after each step
+        for status in spec.path:
+            async with _factory()() as session:
+                novelty = spec.novelty if status == "NOVEDAD" else ""
+                await advance_dropi(session, jobs, by_number[spec.number], status, novelty)
+    async with _factory()() as session:  # S5: the customer with the novelty answers
+        await customer_says(session, settings, jobs, safe, "3000000106", NOVELTY_REPLY)
+    for spec in (s for s in SEED if s.late):  # S6: the duplicate
+        await create(spec)
+        await confirm(spec)
+        await run_job(jobs, "dispatch")
+    async with _factory()() as session:  # S7: messages show as delivered
+        await settle_messages(session)
+        await session.commit()
+    result = await _statuses()
+    log.info("demo seed: %d orders", len(result))
+    return {"created": len(result), "orders": result}
+
+
+async def ensure_seeded(queue: JobQueue | None = None) -> bool:
+    """Seed on start when the database has no orders at all. Returns True if it seeded."""
+    settings = get_settings()
+    if not (settings.demo_mode and settings.demo_seed_on_start):
+        return False
+    async with _factory()() as session:
+        total = (await session.execute(select(func.count()).select_from(Order))).scalar() or 0
+        if total:
+            return False
+        session.add(Setting(key=SEED_KEY, value={"at": datetime.now(UTC).isoformat()}))
+        try:
+            await session.commit()
+        except IntegrityError:  # another process is seeding
+            await session.rollback()
+            return False
+    await seed(queue if queue is not None else get_queue())
+    return True

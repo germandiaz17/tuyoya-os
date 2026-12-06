@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# TuyOS: one command for everything. Usage: tuyos [up|estado|logs|actualizar|reiniciar|apagar|url]
+set -euo pipefail
+DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$DIR"
+export COMPOSE_PROFILES="${COMPOSE_PROFILES:-tunnel,egress}"
+DOMAIN="$(grep -E '^NGROK_DOMAIN=' .env 2>/dev/null | cut -d= -f2-)"
+
+wait_health() {
+  for _ in $(seq 1 40); do
+    if curl -fsS -m 3 http://127.0.0.1:8000/health >/dev/null 2>&1; then return 0; fi
+    sleep 3
+  done
+  return 1
+}
+
+case "${1:-up}" in
+  up|levantar)
+    docker compose up -d
+    if wait_health; then echo "TuyOS arriba ✅  Panel: https://${DOMAIN}"; else
+      echo "La API no respondió en 2 min. Revisa: tuyos logs"; exit 1; fi ;;
+  estado|status)
+    docker compose ps
+    curl -fsS -m 3 http://127.0.0.1:8000/health && echo "  ← API OK" || echo "API sin respuesta" ;;
+  logs)
+    docker compose logs -f --tail=100 "${@:2}" ;;
+  actualizar|update)
+    git pull --ff-only || true
+    docker compose up -d --build
+    wait_health && echo "TuyOS actualizado ✅" ;;
+  reiniciar|restart)
+    docker compose up -d --force-recreate api worker
+    wait_health && echo "API y worker reiniciados ✅" ;;
+  apagar|down)
+    docker compose stop ;;   # stop, never `down -v` (that deletes the database)
+  url)
+    echo "Panel: https://${DOMAIN}" ;;
+  *)
+    echo "Uso: tuyos [up|estado|logs|actualizar|reiniciar|apagar|url]"; exit 2 ;;
+esac

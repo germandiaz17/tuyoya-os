@@ -1,0 +1,178 @@
+"""Dropi access for the shipment sweeps.
+
+Dropi only offers an approved-partner API (pending). Until it is approved, `get_dropi()` returns
+a client that reports "not configured" and the sweeps skip. The real client will implement the
+same two methods, so nothing else changes.
+"""
+
+from dataclasses import dataclass
+from typing import Protocol
+
+from app.services.dropi_errors import (  # noqa: F401  (re-exports)
+    DropiAuthError,
+    DropiError,
+    DropiRejected,
+    DropiUnavailable,
+    safe_error,
+)
+from app.services.dropi_status import classify
+
+map_status = classify  # one classifier for every caller (see dropi_status.py)
+
+
+@dataclass(slots=True)
+class DropiOrder:
+    dropi_id: str
+    status: str  # Dropi's own text, e.g. "EN REPARTO"
+    tracking_code: str | None = None
+    carrier: str | None = None
+
+
+@dataclass(slots=True)
+class CarrierQuote:
+    carrier: str
+    cost: float  # one-way freight in COP, insurance included
+    carrier_id: int | None = None
+
+
+@dataclass(slots=True)
+class Fingerprint:
+    """What Dropi knows about the buyer. Probabilities are 0-100 and do not add up to 100."""
+
+    delivery_probability: int
+    return_probability: int
+    risk_label: str = ""
+
+    @property
+    def has_data(self) -> bool:
+        return bool(self.delivery_probability or self.return_probability)
+
+
+@dataclass(slots=True)
+class DropiOrderRequest:
+    name: str
+    surname: str
+    phone: str  # national format, digits only
+    address: str
+    department: str
+    city: str
+    products: list[dict]  # {"id", "price", "quantity"}
+    shop_order_id: str
+    shop_order_number: str
+    rate_type: str = "CON RECAUDO"
+    carrier_id: int | None = None
+    total_order: int = 0  # what the customer pays; 0 = sum of the products
+    email: str = ""  # Dropi's server fails when the field is missing, even though it is optional
+
+
+@dataclass(slots=True)
+class DropiCreated:
+    dropi_id: str
+    status: str = ""
+
+
+class DropiClient(Protocol):
+    configured: bool
+
+    async def get_orders(self, dropi_ids: list[str]) -> list[DropiOrder]: ...
+
+    async def wallet_balance(self) -> int | None: ...
+
+    async def quote_shipping(
+        self, city: str, department: str, products: list[dict]
+    ) -> list[CarrierQuote]: ...
+
+    async def fingerprint(self, phone: str) -> Fingerprint | None: ...
+
+    async def create_order(self, request: DropiOrderRequest) -> DropiCreated: ...
+
+    async def find_orders(self, phone: str, name: str = "", days: int = 10) -> list[DropiOrder]:
+        """Recent Dropi orders of this customer (Shopify uploads orders to Dropi on its own)."""
+        ...
+
+
+class NullDropi:
+    """Placeholder until the Dropi API is approved."""
+
+    configured = False
+
+    async def get_orders(self, dropi_ids: list[str]) -> list[DropiOrder]:
+        return []
+
+    async def wallet_balance(self) -> int | None:
+        return None
+
+    async def quote_shipping(
+        self, city: str, department: str, products: list[dict]
+    ) -> list[CarrierQuote]:
+        return []
+
+    async def fingerprint(self, phone: str) -> Fingerprint | None:
+        return None
+
+    async def create_order(self, request: DropiOrderRequest) -> DropiCreated:
+        raise RuntimeError("Dropi is not configured")
+
+    async def find_orders(self, phone: str, name: str = "", days: int = 10) -> list[DropiOrder]:
+        return []
+
+
+_null = NullDropi()
+_http: DropiClient | None = None
+_mcp: DropiClient | None = None
+_demo: DropiClient | None = None
+_demo_session: object | None = None
+
+
+def _demo_dropi() -> DropiClient:
+    """Demo mode: always the simulator (hybrid when a real MCP is connected)."""
+    global _demo, _demo_session
+    from app.services.demo_dropi import DemoDropi, DemoMcpSession
+    from app.services.dropi_mcp import get_dropi_mcp
+
+    if _demo is None:
+        _demo_session = DemoMcpSession(real=get_dropi_mcp())
+        _demo = DemoDropi(_demo_session)  # type: ignore[arg-type]
+    return _demo
+
+
+def active_dropi_mcp():
+    """The MCP session the assistant's tools use: the simulator in demo mode, else the real one."""
+    from app.config import get_settings
+    from app.services.dropi_mcp import get_dropi_mcp
+
+    if get_settings().demo_mode:
+        _demo_dropi()
+        return _demo_session
+    return get_dropi_mcp()
+
+
+def reset_clients() -> None:
+    """Forget the cached clients (tests, and switching demo mode on or off)."""
+    global _http, _mcp, _demo, _demo_session
+    _http = _mcp = _demo = _demo_session = None
+
+
+def get_dropi() -> DropiClient:
+    """Dropi MCP connected -> McpDropi; else Integrations API key -> HTTP; else a placeholder.
+
+    Demo mode: always the simulator (see app/services/demo_dropi.py)."""
+    global _http, _mcp
+    from app.config import get_settings
+    from app.services.dropi_mcp import McpDropi, get_dropi_mcp
+
+    if get_settings().demo_mode:
+        return _demo_dropi()
+    mcp = get_dropi_mcp()
+    if mcp.configured:
+        if _mcp is None or getattr(_mcp, "_session", None) is not mcp:
+            _mcp = McpDropi(mcp)
+        return _mcp
+    settings = get_settings()
+    if not settings.dropi_integration_key:
+        return _null
+    if _http is None:
+        from app.services.dropi_http import HttpDropi
+
+        _http = HttpDropi(settings)
+    return _http

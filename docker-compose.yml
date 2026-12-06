@@ -1,0 +1,97 @@
+name: tuyoya-os
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tuyoya}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-tuyoya}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tuyoya}"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tuyoya}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-tuyoya}
+      REDIS_URL: redis://redis:6379/0
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "127.0.0.1:8000:8000"   # only reachable from this machine; the internet comes in via ngrok
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  # Panel (Angular) + reverse proxy: /api and /webhooks go to the API, the rest is the app.
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"   # panel on this machine; the internet comes in via ngrok
+    depends_on:
+      - api
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tuyoya}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-tuyoya}
+      REDIS_URL: redis://redis:6379/0
+    command: arq app.worker.WorkerSettings
+    depends_on:
+      api:
+        condition: service_started
+
+  # Fixed-IP exit for Dropi: a SOCKS proxy that tunnels through the VPS over SSH, so Dropi
+  # sees the VPS IP (whitelist). Internal only: not published on the host.
+  # Needs EGRESS_HOST and EGRESS_KEY in .env (see .env.example).
+  egress:
+    image: alpine:3.20
+    restart: unless-stopped
+    profiles: ["egress"]
+    volumes:
+      - ${EGRESS_KEY:-/dev/null}:/run/key:ro
+      - egress_known_hosts:/known
+    command:
+      - sh
+      - -c
+      - |
+        apk add --no-cache openssh-client >/dev/null &&
+        install -m 600 /run/key /tmp/key &&
+        exec ssh -N -i /tmp/key -D 0.0.0.0:1080 \
+          -o UserKnownHostsFile=/known/known_hosts -o StrictHostKeyChecking=accept-new \
+          -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
+          root@${EGRESS_HOST:-unset}
+
+  # Public HTTPS URL for Shopify/WhatsApp webhooks. Enable with: docker compose --profile tunnel up -d
+  tunnel:
+    image: ngrok/ngrok:3
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    command: ["http", "web:80", "--url", "${NGROK_DOMAIN:-}"]
+    depends_on:
+      - web
+
+volumes:
+  egress_known_hosts:
+  pgdata:
+  redisdata:

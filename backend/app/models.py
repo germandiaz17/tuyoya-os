@@ -1,0 +1,269 @@
+"""Core data model.
+
+Every change to an order is appended to `order_events`, so the panel can show the full
+history (who/what changed it and when) and the system can be audited.
+"""
+
+import enum
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db import Base
+
+JsonType = JSON().with_variant(JSONB(), "postgresql")
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _values(enum_cls: type[enum.Enum]) -> list[str]:
+    return [member.value for member in enum_cls]
+
+
+class OrderStatus(enum.StrEnum):
+    RECEIVED = "received"  # just ingested from Shopify
+    VALIDATED = "validated"  # passed rules R1/R2/R5, ready for WhatsApp confirmation
+    NEEDS_INFO = "needs_info"  # waiting for missing data from the customer (R2, R5)
+    AWAITING_CONFIRMATION = "awaiting_confirmation"  # WhatsApp confirmation sent
+    CONFIRMED = "confirmed"  # customer confirmed; pending dispatch in Dropi
+    AWAITING_GUIDE = "awaiting_guide"  # confirmed in Dropi, waiting for the guide
+    DISPATCHED = "dispatched"  # created/confirmed in Dropi
+    IN_TRANSIT = "in_transit"
+    AT_OFFICE = "at_office"  # waiting for pickup at the carrier office
+    INCIDENT = "incident"  # novedad
+    DELIVERED = "delivered"
+    RETURNING = "returning"  # the carrier is sending it back; not final
+    RETURNED = "returned"
+    CANCELLED = "cancelled"
+    EXCEPTION = "exception"  # needs a human decision
+    TEST = "test"  # test order, never sent to Dropi (R12)
+
+
+class Order(Base):
+    __tablename__ = "orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shopify_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
+    shopify_name: Mapped[str] = mapped_column(String(32))  # e.g. "#1087"
+    status: Mapped[OrderStatus] = mapped_column(
+        Enum(OrderStatus, native_enum=False, length=32, values_callable=_values),
+        default=OrderStatus.RECEIVED,
+        index=True,
+    )
+    status_reason: Mapped[str | None] = mapped_column(String(255))  # rule id / human note
+
+    customer_name: Mapped[str] = mapped_column(String(255), default="")
+    phone: Mapped[str | None] = mapped_column(String(20), index=True)  # E.164, e.g. +573001234567
+    department: Mapped[str] = mapped_column(String(120), default="")
+    city: Mapped[str] = mapped_column(String(120), default="")
+    address1: Mapped[str] = mapped_column(String(255), default="")
+    address2: Mapped[str] = mapped_column(String(255), default="")
+
+    quantity: Mapped[int] = mapped_column(Integer, default=1)
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"))
+    currency: Mapped[str] = mapped_column(String(3), default="COP")
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    dropi_order_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    tracking_code: Mapped[str | None] = mapped_column(String(64))
+    carrier: Mapped[str | None] = mapped_column(String(64))
+    dropi_status: Mapped[str | None] = mapped_column(String(64))  # last Dropi text, normalized
+
+    raw: Mapped[dict] = mapped_column(JsonType, default=dict)  # last Shopify payload
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    events: Mapped[list["OrderEvent"]] = relationship(
+        back_populates="order", order_by="OrderEvent.id", cascade="all, delete-orphan"
+    )
+    messages: Mapped[list["Message"]] = relationship(
+        back_populates="order", order_by="Message.id", cascade="all, delete-orphan"
+    )
+
+    @property
+    def novelty_action(self) -> dict[str, Any] | None:
+        """Next step for an incident (None unless INCIDENT with events loaded)."""
+        if self.status != OrderStatus.INCIDENT or "events" in sa_inspect(self).unloaded:
+            return None
+        from app.services.novelty import novelty_action
+
+        return novelty_action(self)
+
+    @property
+    def products(self) -> list[dict[str, Any]]:
+        """Line items from the last Shopify payload: [{"title": ..., "quantity": ...}]."""
+        items = (self.raw or {}).get("line_items") or []
+        return [
+            {"title": str(i.get("title") or ""), "quantity": int(i.get("quantity") or 1)}
+            for i in items
+            if isinstance(i, dict)
+        ]
+
+
+class OrderEvent(Base):
+    __tablename__ = "order_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    type: Mapped[str] = mapped_column(String(64))  # e.g. "ingested", "status_changed"
+    source: Mapped[str] = mapped_column(String(32))  # shopify | system | whatsapp | dropi | owner
+    data: Mapped[dict] = mapped_column(JsonType, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    order: Mapped[Order] = relationship(back_populates="events")
+
+
+class MessageDirection(enum.StrEnum):
+    OUTBOUND = "outbound"
+    INBOUND = "inbound"
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("orders.id", ondelete="SET NULL"), index=True
+    )
+    phone: Mapped[str] = mapped_column(String(20), index=True)
+    direction: Mapped[MessageDirection] = mapped_column(
+        Enum(MessageDirection, native_enum=False, length=16, values_callable=_values)
+    )
+    template: Mapped[str | None] = mapped_column(String(64))
+    body: Mapped[str] = mapped_column(Text, default="")
+    external_id: Mapped[str | None] = mapped_column(String(128), unique=True)  # WhatsApp wamid
+    status: Mapped[str] = mapped_column(String(32), default="queued")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # inbound only
+
+    order: Mapped[Order | None] = relationship(back_populates="messages")
+
+
+class WebhookReceipt(Base):
+    """One row per webhook delivery, so retries from Shopify/Meta are processed only once."""
+
+    __tablename__ = "webhook_receipts"
+    __table_args__ = (UniqueConstraint("source", "delivery_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(32))
+    delivery_id: Mapped[str] = mapped_column(String(128))
+    topic: Mapped[str] = mapped_column(String(64))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Setting(Base):
+    """Editable business configuration (rules, thresholds, blocked zones, kit prices)."""
+
+    __tablename__ = "settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JsonType)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class PushSubscription(Base):
+    """A browser/phone that asked to receive panel notifications (Web Push)."""
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    endpoint: Mapped[str] = mapped_column(String(600), unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200))
+    auth: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- TuyoYa AI: shared work board for the owner and the agents -------------------------
+
+
+class TaskStatus(enum.StrEnum):
+    TODO = "todo"  # por hacer
+    DOING = "doing"  # en curso
+    REVIEW = "review"  # para aprobar (waiting for Germán)
+    DONE = "done"  # hecho
+    REJECTED = "rejected"  # rechazado: back to the agent with a comment
+
+
+class Product(Base):
+    """A product the company works on (research, launch, campaigns)."""
+
+    __tablename__ = "products"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), unique=True)
+    stage: Mapped[str] = mapped_column(String(40), default="idea")
+    dropi_product_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    shopify_handle: Mapped[str] = mapped_column(String(200), default="")
+    vault_path: Mapped[str] = mapped_column(String(300), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class Task(Base):
+    """A card on the board. Agents and the owner create, move and comment on them."""
+
+    __tablename__ = "tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    department: Mapped[str] = mapped_column(String(40), default="")
+    assignee: Mapped[str] = mapped_column(String(60), default="")
+    status: Mapped[TaskStatus] = mapped_column(
+        Enum(TaskStatus, name="task_status", values_callable=_values),
+        default=TaskStatus.TODO,
+        index=True,
+    )
+    gate: Mapped[int] = mapped_column(Integer, default=0)  # 0 none, 1 product, 2 creative, 3 budget
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), nullable=True)
+    deliverable: Mapped[str] = mapped_column(Text, default="")  # vault path, URL or short result
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(60), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    product: Mapped[Product | None] = relationship(lazy="selectin")
+    comments: Mapped[list["TaskComment"]] = relationship(
+        back_populates="task", order_by="TaskComment.id", cascade="all, delete-orphan"
+    )
+
+
+class TaskComment(Base):
+    __tablename__ = "task_comments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), index=True)
+    author: Mapped[str] = mapped_column(String(60))
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    task: Mapped[Task] = relationship(back_populates="comments")

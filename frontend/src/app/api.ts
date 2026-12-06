@@ -1,0 +1,189 @@
+import { HttpClient, HttpInterceptorFn } from '@angular/common/http';
+import { Injectable, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
+import { tap } from 'rxjs';
+
+export interface OrderEvent { type: string; source: string; data: Record<string, unknown>; created_at: string; }
+export interface NoveltyAction {
+  action: 'esperar' | 'reofrecer' | 'devolver' | 'caso_cas' | 'revisar';
+  customer_said: string | null; notified_at: string | null; hours_waiting: number | null;
+  cas_text: string | null; hint: string;
+}
+export interface Order {
+  id: number; shopify_name: string; status: string; status_reason: string | null;
+  customer_name: string; phone: string | null; department: string; city: string;
+  address1: string; address2: string; quantity: number; total: string; is_test: boolean;
+  dropi_order_id: string | null; tracking_code: string | null; carrier: string | null; created_at: string;
+  dropi_status?: string | null;
+  novelty_action?: NoveltyAction | null;
+  products?: { title: string; quantity: number }[];
+}
+export interface OrderDetail extends Order { events: OrderEvent[]; }
+export interface Summary { counts: Record<string, number>; attention: Order[]; }
+export interface SweepItem { order_id: number; name: string; customer: string; phone: string | null; city: string; status: string; days: number; tracking: string | null; risk?: boolean; }
+export interface Sweep {
+  at?: string; configured?: boolean; incidents?: SweepItem[]; stalled?: SweepItem[]; at_office?: SweepItem[];
+  missing_in_dropi?: string[]; reminders_sent?: number; wallet?: { balance: number; low: boolean } | null;
+}
+export type OrderAction = 'confirm' | 'cancel' | 'resend_confirmation';
+export interface NoticeTemplate { name: string; body: string; needs_reason: boolean; }
+export interface Conversation {
+  phone: string; customer_name: string | null; order_id: number | null; order_name: string | null;
+  order_status: string | null; last_message: string; last_direction: string; last_at: string; unread: number;
+}
+export interface ChatMessage {
+  id: number; order_id: number | null; direction: 'inbound' | 'outbound'; template: string | null;
+  body: string; status: string; created_at: string;
+}
+export interface Thread {
+  phone: string; customer_name: string | null; orders: { id: number; name: string; status: string; total: string }[];
+  window_open: boolean; window_closes_at: string | null; messages: ChatMessage[];
+}
+
+export interface TaskComment { author: string; body: string; created_at: string; }
+export interface BoardTask {
+  id: number; title: string; description: string; department: string; assignee: string;
+  status: string; gate: number; gate_name: string; product: string | null; deliverable: string;
+  due_date: string | null; created_by: string; updated_at: string; comments?: TaskComment[];
+}
+export interface BoardList { counts: Record<string, number>; items: BoardTask[]; }
+
+export interface Integration {
+  key: 'dropi' | 'whatsapp' | 'shopify' | 'claude' | string; name: string; kind: 'mcp' | 'api'; connected: boolean;
+  detail: string | null; mode: 'oauth' | 'token' | 'demo' | null; simulated?: boolean; url: string | null; expires_at: string | null;
+  last_error: string | null; tools: string[] | null;
+}
+export interface McpTestResult { ok: boolean; tools: { name: string; description: string }[]; error: string | null; }
+export interface ToolCallData { server: 'dropi' | 'tuyos' | string; tool: string; args?: Record<string, unknown>; summary?: string; ok?: boolean; ms?: number; error?: string; }
+export interface IntegrationAlert { key: string; level: 'error' | 'warning'; message: string; at: string; action_url: string | null; }
+
+export interface DemoInfo {
+  demo: true; password_hint: string | null; dropi_mode: 'demo' | 'hybrid';
+  whatsapp: string; shopify: string; claude: boolean;
+}
+export interface DemoCall {
+  seq: number; at: string; tool: string; args: Record<string, unknown>; summary: string; ok: boolean; ms: number; simulated: boolean;
+}
+export interface DemoMessage {
+  id: number; direction: 'inbound' | 'outbound'; body: string; template: string | null; status: string; created_at: string;
+}
+export interface DemoDropiOrder {
+  dropi_id: string; status: string; customer_name: string; phone: string; city: string; total: number;
+  tracking_code: string | null; carrier: string | null; shop_order_number: string; novelty: string;
+  updated_at: string; next_status: string | null;
+}
+export interface DemoPhone { phone: string; name: string; profile: 'segura' | 'riesgosa' | 'sin_huella'; }
+export interface DemoStep {
+  ok: boolean; message: string; order: Order | null; events: OrderEvent[]; messages: DemoMessage[]; calls: DemoCall[]; jobs: string[];
+}
+export interface DemoState {
+  orders: Order[]; dropi: DemoDropiOrder[]; phones: DemoPhone[]; statuses: string[]; calls: DemoCall[];
+  last_sync: Record<string, unknown> | null; dropi_mode: 'demo' | 'hybrid';
+}
+export type DemoScenario = 'normal' | 'riesgoso' | 'faltan_datos' | 'shopify_sube';
+export type DemoProduct = 'candela' | 'bloom' | 'olla';
+export type DemoJob = 'dispatch' | 'sync' | 'sweep';
+
+const KEY = 'tuyoya_token';
+
+@Injectable({ providedIn: 'root' })
+export class Api {
+  private http = inject(HttpClient);
+  private router = inject(Router);
+  readonly loggedIn = signal(!!this.token);
+  /** Demo-mode info; stays null in production (the endpoint answers 404). */
+  readonly demo = signal<DemoInfo | null>(null);
+  /** Integration alerts (e.g. Dropi session down); empty when everything is fine. */
+  readonly alerts = signal<IntegrationAlert[]>([]);
+
+  get token(): string | null {
+    try { return localStorage.getItem(KEY); } catch { return null; }
+  }
+
+  login(password: string) {
+    return this.http.post<{ token: string }>('/api/auth/login', { password }).pipe(
+      tap(({ token }) => {
+        try { localStorage.setItem(KEY, token); } catch { /* private mode */ }
+        this.loggedIn.set(true);
+      }),
+    );
+  }
+
+  loadDemo() {
+    this.http.get<DemoInfo>('/api/demo/info').subscribe({
+      next: (d) => this.demo.set(d && d.demo ? d : null),
+      error: () => this.demo.set(null),
+    });
+  }
+  loadAlerts() {
+    this.http.get<IntegrationAlert[]>('/api/integrations/alerts').subscribe({
+      next: (a) => this.alerts.set(Array.isArray(a) ? a : []),
+      error: () => this.alerts.set([]),
+    });
+  }
+  demoState() { return this.http.get<DemoState>('/api/demo/state'); }
+  demoNewOrder(scenario: DemoScenario = 'normal', product: DemoProduct = 'candela') {
+    return this.http.post<DemoStep>('/api/demo/orders', { scenario, product });
+  }
+  demoInbound(body: { text: string; order_id?: number | null; phone?: string | null }) {
+    return this.http.post<DemoStep>('/api/demo/inbound', body);
+  }
+  demoDropi(orderId: number, status?: string | null, novelty = '') {
+    return this.http.post<DemoStep>(`/api/demo/orders/${orderId}/dropi`, { status: status ?? null, novelty });
+  }
+  demoRun(job: DemoJob) { return this.http.post<DemoStep>('/api/demo/run', { job }); }
+  demoReset() { return this.http.post<{ ok: boolean; orders: number }>('/api/demo/reset', {}); }
+
+  logout() {
+    try { localStorage.removeItem(KEY); } catch { /* ignore */ }
+    this.loggedIn.set(false);
+    this.router.navigateByUrl('/login');
+  }
+
+  orders(status?: string) {
+    return this.http.get<Order[]>('/api/orders', { params: { limit: 100, ...(status ? { status } : {}) } });
+  }
+  order(id: number) { return this.http.get<OrderDetail>(`/api/orders/${id}`); }
+  pushKey() { return this.http.get<{ key: string }>('/api/push/key'); }
+  pushSubscribe(sub: PushSubscriptionJSON) { return this.http.post('/api/push/subscribe', sub); }
+  pushTest() { return this.http.post<{ delivered: number }>('/api/push/test', {}); }
+  sweep() { return this.http.get<Sweep>('/api/sweeps/last'); }
+  runSweep() { return this.http.post('/api/sweeps/run', {}); }
+  summary() { return this.http.get<Summary>('/api/orders/summary'); }
+  action(id: number, action: OrderAction, note = '') {
+    return this.http.post<OrderDetail>(`/api/orders/${id}/actions`, { action, note });
+  }
+  noticeTemplates() { return this.http.get<NoticeTemplate[]>('/api/orders/notice-templates'); }
+  sendNotice(id: number, template: string, reason = '') {
+    return this.http.post<OrderDetail>(`/api/orders/${id}/notices`, { template, reason });
+  }
+  patchOrder(id: number, body: Partial<Order>) { return this.http.patch<OrderDetail>(`/api/orders/${id}`, body); }
+
+  board(status = '') { return this.http.get<BoardList>('/api/board/tasks', { params: status ? { status } : {} }); }
+  task(id: number) { return this.http.get<BoardTask>(`/api/board/tasks/${id}`); }
+  createTask(body: { title: string; description?: string; gate?: number; product?: string; assignee?: string }) {
+    return this.http.post<BoardTask>('/api/board/tasks', body);
+  }
+  patchTask(id: number, body: { status?: string; comment?: string; assignee?: string }) {
+    return this.http.patch<BoardTask>(`/api/board/tasks/${id}`, body);
+  }
+  integrations() { return this.http.get<Integration[]>('/api/integrations'); }
+  connectDropi() { return this.http.post<{ authorize_url: string }>('/api/integrations/dropi/connect', {}); }
+  disconnectDropi() { return this.http.post<{ ok: boolean }>('/api/integrations/dropi/disconnect', {}); }
+  testDropi() { return this.http.post<McpTestResult>('/api/integrations/dropi/test', {}); }
+  conversations() { return this.http.get<Conversation[]>('/api/conversations'); }
+  thread(phone: string) { return this.http.get<Thread>(`/api/conversations/${phone.replace('+', '')}`); }
+  markRead(phone: string) { return this.http.post(`/api/conversations/${phone.replace('+', '')}/read`, {}); }
+  send(phone: string, text: string) {
+    return this.http.post<ChatMessage>(`/api/conversations/${phone.replace('+', '')}/messages`, { text });
+  }
+}
+
+export const authInterceptor: HttpInterceptorFn = (req, next) => {
+  const api = inject(Api);
+  const token = api.token;
+  const authed = token ? req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }) : req;
+  return next(authed).pipe(
+    tap({ error: (e) => { if (e.status === 401 && !req.url.includes('/auth/login')) api.logout(); } }),
+  );
+};

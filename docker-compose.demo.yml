@@ -1,0 +1,25 @@
+# TuyOS in demo mode: example data, nothing leaves the machine (WhatsApp, Shopify and Dropi
+# writes are simulated). Layer it over docker-compose.yml:
+#
+#   cp .env.demo.example .env
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+#
+# Panel: http://localhost:8081  (password: demo, menu "Demo"). See .env.demo.example.
+# Needs Docker Compose >= 2.24.4 (the `!override` tag). Own project name = own volumes, so it
+# never touches the data of a real TuyOS stack on the same machine.
+name: tuyoya-demo
+
+services:
+  api:
+    environment:
+      DEMO_MODE: "true"
+    ports: !override
+      - "127.0.0.1:8001:8000"
+
+  worker:
+    environment:
+      DEMO_MODE: "true"
+
+  web:
+    ports: !override
+      - "127.0.0.1:8081:80"

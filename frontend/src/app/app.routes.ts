@@ -1,0 +1,18 @@
+import { inject } from '@angular/core';
+import { CanActivateFn, Router, Routes } from '@angular/router';
+import { Api } from './api';
+
+const authed: CanActivateFn = () => inject(Api).loggedIn() || inject(Router).parseUrl('/login');
+
+export const routes: Routes = [
+  { path: 'login', loadComponent: () => import('./pages/login').then((m) => m.Login) },
+  { path: 'resumen', canActivate: [authed], loadComponent: () => import('./pages/summary').then((m) => m.SummaryPage) },
+  { path: 'pedidos', canActivate: [authed], loadComponent: () => import('./pages/orders').then((m) => m.Orders) },
+  { path: 'chats', canActivate: [authed], loadComponent: () => import('./pages/inbox').then((m) => m.Inbox) },
+  { path: 'chats/:phone', canActivate: [authed], loadComponent: () => import('./pages/inbox').then((m) => m.Inbox) },
+  { path: 'tablero', canActivate: [authed], loadComponent: () => import('./pages/board').then((m) => m.Board) },
+  { path: 'integraciones', canActivate: [authed], loadComponent: () => import('./pages/integrations').then((m) => m.Integrations) },
+  { path: 'demo', canActivate: [authed], loadComponent: () => import('./pages/demo').then((m) => m.DemoPage) },
+  { path: '', pathMatch: 'full', redirectTo: 'resumen' },
+  { path: '**', redirectTo: 'resumen' },
+];

@@ -56,7 +56,7 @@ SEED: list[SeedOrder] = [
     SeedOrder(9002, _c("Andrés Pérez Mora", "3000000102", "Antioquia", "Medellín",
                        "Calle 10 # 40-25"), "bloom", scenario="faltan_datos"),
     SeedOrder(9003, _c("Carolina Ríos Peña", "3000000103", "Valle del Cauca", "Cali",
-                       "Avenida 6N # 23-45", "Barrio Granada"), "olla"),
+                       "Avenida 6N # 23-45", "Barrio Granada"), "olla", confirms=True),
     SeedOrder(9004, _c("Jorge Castillo Vega", "3000000104", "Santander", "Bucaramanga",
                        "Carrera 27 # 45-18", "Barrio Cabecera"), "candela", confirms=True),
     SeedOrder(9005, MARCELA, "bloom", confirms=True, path=("GUIA GENERADA", "EN TRANSITO")),

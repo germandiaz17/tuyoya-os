@@ -1,3 +1,9 @@
+/**
+ * Chat inbox ("Chats"): conversations from /api/conversations, one thread per phone, refreshed
+ * every 8 s. Free text is only offered while the 24 h WhatsApp window is open; outside it the
+ * owner sends approved templates from the order page.
+ */
+
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';

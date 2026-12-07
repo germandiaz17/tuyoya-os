@@ -1,3 +1,11 @@
+/**
+ * App shell: side nav on desktop, tab bar on phones, router outlet and two banners.
+ * - Alert banner: integration alerts from /api/integrations/alerts (e.g. Dropi session down),
+ *   reloaded on every navigation and every 60 s while logged in.
+ * - Demo banner: shown when /api/demo/info answers (DEMO_MODE=true on the backend).
+ * Also hosts the command palette and the push-notification buttons.
+ */
+
 import { Component, computed, effect, inject } from '@angular/core';
 import { filter } from 'rxjs';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';

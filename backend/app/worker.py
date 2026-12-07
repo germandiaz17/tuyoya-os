@@ -1,10 +1,22 @@
 """Background worker (arq). Run with: arq app.worker.WorkerSettings
 
-Every new order goes through the validation rules (R1, R2, R5) and ends up as
-validated / needs_info / exception. Validated orders get the WhatsApp confirmation template
-(respecting quiet hours); orders missing data get a request for it. Customer replies are read by
-the chat assistant, which fills in the data and keeps asking until the order is complete.
-Dropi dispatch comes next.
+Pipeline: a new order is validated (R1, R2, R5) and ends as validated / needs_info / exception.
+Validated orders get the risk rules (R4, R3) and the WhatsApp confirmation template (respecting
+quiet hours); orders missing data get a request for it; customer replies are read by the chat
+assistant. Confirmed orders are linked or created in Dropi by `dispatch_confirmed`.
+Jobs (WorkerSettings.functions, 13): process_new_order, revalidate_order, send_confirmation,
+send_missing_info, remind_confirmation, answer_customer, send_ack, sweep_shipments,
+push_attention, dispatch_confirmed, send_auto_notice, sync_statuses, dropi_keepalive.
+Crons (5 entries): sweep_shipments at 08:00 and 19:30 Bogotá, push_attention and
+dispatch_confirmed every minute, sync_statuses every 15 minutes.
+Invariants:
+- `list_orders` runs before every `create_order`: an existing Dropi order is linked, not created.
+- If Dropi cannot be asked (or errors), nothing is created and the next minute tries again.
+- Jobs are idempotent: queued with a `job_id`, and each one re-checks the order's status.
+- Every Dropi call leaves a `tool_call` event on the order.
+On failure: transient create errors retry (2 min, then 10 min, 3 attempts) and then go to
+exception; a rejection or an unknown error goes to exception at once.
+Tests: tests/test_risk_dispatch.py, tests/test_dispatch_mcp.py, tests/test_whatsapp.py
 """
 
 import logging
@@ -19,11 +31,18 @@ from sqlalchemy.orm import selectinload
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Message, MessageDirection, Order, OrderStatus, Setting
+from app.services.alerts import clear_alert, raise_alert
 from app.services.assistant import STATUS_LABELS, ToolsCtx, get_assistant, history
 from app.services.conversations import ASSISTED, ack_text, missing_info_text
 from app.services.dispatch import build_request
 from app.services.dropi import DropiOrder, active_dropi_mcp, get_dropi
-from app.services.dropi_errors import DropiAuthError, DropiRejected, DropiUnavailable, safe_error
+from app.services.dropi_errors import (
+    DropiAuthError,
+    DropiNoFunds,
+    DropiRejected,
+    DropiUnavailable,
+    safe_error,
+)
 from app.services.dropi_mcp import get_dropi_mcp
 from app.services.dropi_status import (
     CONFIRM_IN_DROPI,
@@ -56,6 +75,10 @@ async def _follow_up(ctx: dict, order_id: int, status: OrderStatus, tag: str = "
 
 
 async def process_new_order(ctx: dict, order_id: int) -> str:
+    """Validate a freshly ingested order and queue its next step.
+
+    Returns: "skipped" if the order is no longer RECEIVED (a retried job is harmless).
+    """
     async with SessionLocal() as session:
         query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
         order = (await session.execute(query)).scalar_one_or_none()
@@ -194,13 +217,14 @@ async def send_confirmation(ctx: dict, order_id: int, immediate: bool = False) -
         verdict = await assess(order, get_dropi(), settings)
         if verdict.warning:
             add_event(order, "risk_warning", "system",
-                      {"rule": "R4", "message": verdict.warning, **verdict.data})
+                      {"rule": "R3" if "fingerprint_error" in verdict.data else "R4",
+                       "message": verdict.warning, **verdict.data})
+        # The risk rules decide whether the order ships, never whether the customer is written to:
+        # a blocked order still gets its confirmation and `dispatch_confirmed` holds it afterwards.
         if not verdict.ok:
-            add_event(order, "risk_assessed", "system", {"ok": False, **verdict.data})
-            set_status(order, OrderStatus.EXCEPTION, verdict.reason)
-            await session.commit()
-            return "blocked"
-        if "carrier" in verdict.data:
+            add_event(order, "risk_assessed", "system",
+                      {"ok": False, "reason": verdict.reason, **verdict.data})
+        elif "carrier" in verdict.data:
             add_event(order, "risk_assessed", "system", {"ok": True, **verdict.data})
         whatsapp = get_whatsapp()
         if not whatsapp.configured:
@@ -232,7 +256,9 @@ async def send_confirmation(ctx: dict, order_id: int, immediate: bool = False) -
                 status="sent",
             )
         )
-        set_status(order, OrderStatus.AWAITING_CONFIRMATION, "confirmación enviada por WhatsApp")
+        held = f" · despacho en espera: {verdict.reason}" if not verdict.ok else ""
+        set_status(order, OrderStatus.AWAITING_CONFIRMATION,
+                   f"confirmación enviada por WhatsApp{held}"[:255])
         await session.commit()
         log.info("order %s: confirmation sent (%s)", order.id, wamid)
 
@@ -414,9 +440,12 @@ async def answer_customer(ctx: dict, order_id: int, message_id: int) -> str:
         except Exception as exc:  # noqa: BLE001
             # The model or the network failed: keep what the tools already did and hand over.
             log.exception("order %s: assistant failed", order.id)
-            add_event(order, "assistant_failed", "system", {"error": str(exc)[:300]})
+            add_event(order, "assistant_failed", "system", {"error": safe_error(str(exc), 300)})
             await session.commit()
+            await raise_alert("assistant", f"{type(exc).__name__}: {safe_error(str(exc), 300)}",
+                              settings=settings)
             raise
+        await clear_alert("assistant")
 
         text: str | None = outcome.text
         if order.status == OrderStatus.VALIDATED:
@@ -530,6 +559,21 @@ async def sweep_shipments(ctx: dict) -> str:
     return "ok" if dropi.configured else "not_configured"
 
 
+async def dropi_keepalive(ctx: dict) -> str:
+    """Every 5 minutes: renew Dropi's login before it expires so it never needs reconnecting."""
+    from app.services.mcp_oauth import McpOAuth
+
+    oauth = McpOAuth(get_settings())
+    if not (await oauth.load()).get("tokens"):
+        return "not_connected"
+    try:
+        await oauth.refresh()
+    except Exception as exc:  # noqa: BLE001 - logged; the alert is raised inside refresh()
+        log.warning("dropi_keepalive: %s", exc)
+        return "error"
+    return "ok"
+
+
 async def sync_statuses(ctx: dict) -> str:
     """Every 15 minutes: copy Dropi's status of every open order into TuyOS."""
     dropi = get_dropi()
@@ -571,6 +615,7 @@ CREATE_BACKOFF = (timedelta(minutes=2), timedelta(minutes=10))
 
 
 def _now() -> datetime:
+    """Current UTC time; a separate function so tests can replace it."""
     return datetime.now(UTC)
 
 
@@ -586,6 +631,7 @@ def _create_retries(order: Order) -> list:
 
 
 def _waiting_to_retry(order: Order) -> bool:
+    """True while the last `dropi_create_retry` backoff has not elapsed."""
     retries = _create_retries(order)
     if not retries:
         return False
@@ -667,6 +713,19 @@ async def _recheck_pending(session, dropi, ctx: dict | None = None) -> int:
     return moved
 
 
+def _risk_hold(order: Order) -> str:
+    """Reason the risk rules held this order, or "" when it may ship.
+
+    The last `risk_assessed` event decides; an owner or agent action after it is a human override.
+    """
+    for event in reversed(order.events):
+        if event.type in ("owner_action", "agent_action"):
+            return ""
+        if event.type == "risk_assessed":
+            return "" if event.data.get("ok", True) else str(event.data.get("reason") or "riesgo")
+    return ""
+
+
 async def dispatch_confirmed(ctx: dict) -> int:
     """Every minute: for each confirmed order, look for it in Dropi first (Shopify uploads orders
     on its own) and link it; create it only when it does not exist. Does nothing until Dropi is
@@ -734,12 +793,24 @@ async def dispatch_confirmed(ctx: dict) -> int:
             assessed = next(
                 (e.data for e in reversed(order.events) if e.type == "risk_assessed"), {}
             )
+            hold = _risk_hold(order)
+            if hold:
+                set_status(order, OrderStatus.EXCEPTION,
+                           f"{hold} · el cliente ya confirmó: decide si se despacha"[:255])
+                continue
             request = build_request(order, settings, assessed.get("carrier_id"))
             if isinstance(request, str):
                 set_status(order, OrderStatus.EXCEPTION, f"no se pudo crear en Dropi: {request}")
                 continue
             started = time.monotonic()
-            args = {"shop_order_number": request.shop_order_number, "city": request.city}
+            # The full request goes into the trace so a rejection can be replayed exactly.
+            args = {
+                "shop_order_number": request.shop_order_number, "city": request.city,
+                "department": request.department, "name": request.name,
+                "surname": request.surname, "address": request.address,
+                "carrier_id": request.carrier_id,
+                "products": request.products, "total": request.total_order,
+            }
             try:
                 result = await dropi.create_order(request)
             except DropiAuthError as exc:
@@ -767,6 +838,24 @@ async def dispatch_confirmed(ctx: dict) -> int:
                         "verifica en Dropi que no exista antes de repetir",
                     )
                 continue
+            except DropiNoFunds as exc:
+                detail = exc.detail or safe_error(str(exc), 500)
+                _trace(order, "create_order", args, f"error: {exc}", False, started, error=detail)
+                add_event(order, "dropi_create_failed", "system", {
+                    "kind": "no_funds", "error": str(exc)[:200], "detail": detail,
+                    "minimum": exc.minimum})
+                need = f" (mínimo ${exc.minimum:,})".replace(",", ".") if exc.minimum else ""
+                set_status(
+                    order,
+                    OrderStatus.EXCEPTION,
+                    f"Dropi sin saldo en la wallet{need}: recárgala y vuelve a confirmar",
+                )
+                await raise_alert(
+                    "dropi_wallet",
+                    f"Dropi pide saldo en la wallet{need} para crear {order.shopify_name}",
+                    settings=settings,
+                )
+                continue
             except DropiRejected as exc:
                 detail = exc.detail or safe_error(str(exc), 500)
                 _trace(order, "create_order", args, f"error: {exc}", False, started, error=detail)
@@ -793,6 +882,7 @@ async def dispatch_confirmed(ctx: dict) -> int:
                 )
                 continue
             _trace(order, "create_order", args, f"pedido {result.dropi_id} creado", True, started)
+            await clear_alert("dropi_wallet")
             order.dropi_order_id = result.dropi_id
             order.carrier = assessed.get("carrier") or order.carrier
             add_event(order, "dropi_created", "dropi", {"dropi_id": result.dropi_id})
@@ -858,6 +948,7 @@ class WorkerSettings:
         dispatch_confirmed,
         send_auto_notice,
         sync_statuses,
+        dropi_keepalive,
     ]
     # 08:00 and 19:30 Bogotá (UTC-5, no daylight saving) = 13:00 and 00:30 UTC.
     cron_jobs = [
@@ -866,6 +957,7 @@ class WorkerSettings:
         cron(push_attention, name="push_attention", second=0),
         cron(dispatch_confirmed, name="dispatch_confirmed", second=30),
         cron(sync_statuses, name="sync_statuses", minute={0, 15, 30, 45}, second=10),
+        cron(dropi_keepalive, name="dropi_keepalive", minute=set(range(0, 60, 5)), second=20),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     max_tries = 5

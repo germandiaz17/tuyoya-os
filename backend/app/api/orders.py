@@ -1,3 +1,14 @@
+"""Orders API for the panel: list, summary, detail, data fixes, manual actions and notices.
+
+Why: the owner decides what the rules cannot (confirm by phone, cancel, fix an address).
+Invariants:
+- Every route needs the panel token (router dependency in app.main).
+- Every change goes through add_event/set_status, so the event log stays append-only.
+- Shipped or closed orders refuse actions with 409 (except cancelling a shipped duplicate).
+On failure: 404 unknown order, 409 not allowed, 422 invalid data; WhatsApp errors keep an event.
+Tests: tests/test_order_actions.py, tests/test_notices.py
+"""
+
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -26,6 +37,7 @@ router = APIRouter(prefix="/api/orders", tags=["orders"])
 
 
 class EventOut(BaseModel):
+    """One entry of an order's append-only event log."""
     model_config = ConfigDict(from_attributes=True)
     type: str
     source: str
@@ -34,11 +46,13 @@ class EventOut(BaseModel):
 
 
 class ProductLineOut(BaseModel):
+    """Product title and quantity of an order line."""
     title: str
     quantity: int
 
 
 class OrderOut(BaseModel):
+    """Order as the panel shows it."""
     model_config = ConfigDict(from_attributes=True)
     id: int
     shopify_name: str
@@ -63,15 +77,22 @@ class OrderOut(BaseModel):
 
 
 class OrderDetailOut(OrderOut):
+    """Order plus its event log."""
     events: list[EventOut]
 
 
-@router.get("", response_model=list[OrderOut])
+@router.get(
+    "",
+    response_model=list[OrderOut],
+    summary="List orders",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
 async def list_orders(
     status: OrderStatus | None = None,
     limit: int = 50,
     session: AsyncSession = Depends(get_session),
 ) -> list[Order]:
+    """Newest first, optionally filtered by status. limit is capped at 200."""
     query = (
         select(Order)
         .options(selectinload(Order.events))
@@ -109,12 +130,23 @@ FINAL = (
 
 
 class SummaryOut(BaseModel):
+    """Order counts per status and the orders that need a human."""
     counts: dict[str, int]
     attention: list[OrderOut]  # orders that need a human decision, oldest first
 
 
-@router.get("/summary", response_model=SummaryOut)
+@router.get(
+    "/summary",
+    response_model=SummaryOut,
+    summary="Get order counts and attention queue",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
 async def summary(session: AsyncSession = Depends(get_session)) -> SummaryOut:
+    """Counts per status plus the orders that need a human, at most 100.
+
+    Exceptions, incidents, missing data, customer replies on shipped orders and orders to
+    confirm in Dropi.
+    """
     rows = (await session.execute(select(Order.status, func.count()).group_by(Order.status))).all()
     found = (
         (
@@ -163,12 +195,18 @@ async def summary(session: AsyncSession = Depends(get_session)) -> SummaryOut:
 
 
 class NoticeTemplateOut(BaseModel):
+    """Notice template the owner can send by hand."""
     name: str
     body: str
     needs_reason: bool
 
 
-@router.get("/notice-templates", response_model=list[NoticeTemplateOut])
+@router.get(
+    "/notice-templates",
+    response_model=list[NoticeTemplateOut],
+    summary="List owner notice templates",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
 async def notice_templates() -> list[NoticeTemplateOut]:
     """Templates the owner can send by hand (they work outside the 24h window)."""
     return [
@@ -177,8 +215,17 @@ async def notice_templates() -> list[NoticeTemplateOut]:
     ]
 
 
-@router.get("/{order_id}", response_model=OrderDetailOut)
+@router.get(
+    "/{order_id}",
+    response_model=OrderDetailOut,
+    summary="Get an order",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "Order not found"},
+    },
+)
 async def get_order(order_id: int, session: AsyncSession = Depends(get_session)) -> Order:
+    """One order with its append-only event log."""
     query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
     order = (await session.execute(query)).scalar_one_or_none()
     if order is None:
@@ -197,7 +244,16 @@ class OrderPatch(BaseModel):
     address2: str | None = None
 
 
-@router.patch("/{order_id}", response_model=OrderDetailOut)
+@router.patch(
+    "/{order_id}",
+    response_model=OrderDetailOut,
+    summary="Fix order data",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "Order not found"},
+        422: {"description": "Invalid phone number"},
+    },
+)
 async def patch_order(
     order_id: int,
     body: OrderPatch,
@@ -205,6 +261,10 @@ async def patch_order(
     queue: JobQueue = Depends(get_queue),
     settings: Settings = Depends(get_settings),
 ) -> Order:
+    """Edit customer or address fields and record an edited event.
+
+    While the order is reviewable the rules run again and the matching WhatsApp job is queued.
+    """
     query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
     order = (await session.execute(query)).scalar_one_or_none()
     if order is None:
@@ -234,11 +294,21 @@ async def patch_order(
 
 
 class ActionIn(BaseModel):
+    """Manual action on an order: confirm, cancel or resend_confirmation."""
     action: Literal["confirm", "cancel", "resend_confirmation"]
     note: str = ""
 
 
-@router.post("/{order_id}/actions", response_model=OrderDetailOut)
+@router.post(
+    "/{order_id}/actions",
+    response_model=OrderDetailOut,
+    summary="Confirm, cancel or resend an order",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "Order not found"},
+        409: {"description": "Order no longer accepts the action, or data incomplete"},
+    },
+)
 async def order_action(
     order_id: int,
     body: ActionIn,
@@ -246,13 +316,24 @@ async def order_action(
     queue: JobQueue = Depends(get_queue),
     settings: Settings = Depends(get_settings),
 ) -> Order:
-    """Manual decisions by the owner: confirm (e.g. by phone), cancel, or resend."""
+    """Manual decisions by the owner: confirm (e.g. by phone), cancel, or resend.
+
+    Confirm and resend run the rules first. Shipped or closed orders answer 409, except
+    cancelling a shipped duplicate and confirming again an order cancelled before Dropi had it.
+    """
     query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
     order = (await session.execute(query)).scalar_one_or_none()
     if order is None:
         raise HTTPException(status_code=404, detail="order not found")
     duplicate = None
-    if order.status in FINAL or order.status in SHIPPING:
+    # An order the owner cancelled before it ever reached Dropi can be confirmed again (the
+    # customer changed their mind or the cancel was a slip); closed orders stay closed.
+    reopening = (
+        body.action == "confirm"
+        and order.status == OrderStatus.CANCELLED
+        and not order.dropi_order_id
+    )
+    if (order.status in FINAL or order.status in SHIPPING) and not reopening:
         if body.action == "cancel" and order.status not in FINAL:
             duplicate = await is_duplicate_link(session, order)
         if duplicate is None:
@@ -286,18 +367,35 @@ async def order_action(
 
 
 class NoticeIn(BaseModel):
+    """Template name and, when it needs one, the reason to send."""
     template: str
     reason: str = ""
 
 
-@router.post("/{order_id}/notices", response_model=OrderDetailOut)
+@router.post(
+    "/{order_id}/notices",
+    response_model=OrderDetailOut,
+    summary="Send an owner notice template",
+    responses={
+        400: {"description": "Template not allowed"},
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "Order not found"},
+        409: {"description": "Order has no phone or no guide yet"},
+        422: {"description": "Reason required for this template"},
+        502: {"description": "WhatsApp send failed"},
+        503: {"description": "WhatsApp not configured"},
+    },
+)
 async def send_notice(
     order_id: int,
     body: NoticeIn,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> Order:
-    """Send one of the owner notice templates (novedad, dirección, guía...) to the customer."""
+    """Send one of the owner notice templates (novedad, dirección, guía...) to the customer.
+
+    The WhatsApp send and its result are recorded as events on the order.
+    """
     query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
     order = (await session.execute(query)).scalar_one_or_none()
     if order is None:

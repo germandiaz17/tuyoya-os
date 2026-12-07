@@ -1,3 +1,10 @@
+/**
+ * Demo panel (route /demo, only linked in DEMO_MODE): the guided 8-step script of the order
+ * lifecycle, each step calling /api/demo/* and showing the events, WhatsApp messages and Dropi MCP
+ * calls it produced. State is re-read every 4 s while the tab is visible and idle. The current
+ * step and order survive reloads through localStorage. Nothing here reaches Meta or the real Dropi.
+ */
+
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -11,7 +18,9 @@ import { ago, dropiNote, fullDate, money, phone as fmtPhone, properName, statusL
 const ORDER_KEY = 'tuyos_demo_order';
 const STEP_KEY = 'tuyos_demo_step';
 
+/** One step of the guided demo: what happens, and the button that triggers it. */
 interface Script { title: string; hint: string; cta: string; }
+/** The 8-step script, in order; step N unlocks after step N-1 ran. */
 const SCRIPT: Script[] = [
   { title: 'Llega un pedido de la tienda', hint: 'Shopify avisa del pedido; TuyOS lo valida, revisa el riesgo y pide confirmación por WhatsApp.', cta: 'Crear pedido' },
   { title: 'El cliente confirma por WhatsApp', hint: 'El cliente responde «Sí, confirmo» en el chat simulado.', cta: 'Confirmar como cliente' },
@@ -258,6 +267,7 @@ export class DemoPage implements OnInit, OnDestroy {
     return id == null ? null : this.state()?.orders.find((o) => o.id === id) ?? null;
   });
 
+  /** Loads the state, then polls every 4 s while the tab is visible and no step is running. */
   ngOnInit() {
     this.refresh(true);
     this.timer = setInterval(() => { if (!document.hidden && this.busy() === '') this.refresh(false); }, 4000);

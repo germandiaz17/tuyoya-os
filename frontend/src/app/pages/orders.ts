@@ -1,3 +1,10 @@
+/**
+ * Orders page ("Pedidos"): filterable list, order detail with its event timeline and the
+ * owner's actions (confirm, cancel, resend, edit data, send a notice template, copy text).
+ * Reloads every 15 s. `describe` turns each backend event type into the Spanish line of the
+ * timeline; an unknown type falls back to its raw name.
+ */
+
 import { DatePipe } from '@angular/common';
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -530,6 +537,7 @@ export class Orders implements OnInit, OnDestroy {
     return isNaN(d.getTime()) ? '—' : d.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', hour12: false });
   }
 
+  /** Spanish timeline line for one event; unknown event types show their raw name. */
   describe(e: OrderEvent): string {
     const x = e.data as Record<string, any>;
     switch (e.type) {

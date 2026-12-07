@@ -1,4 +1,10 @@
-"""Job queue (arq on Redis). The API only enqueues; the worker does the work."""
+"""Job queue (arq on Redis). The API only enqueues; the worker does the work.
+
+Invariants:
+- `job_id` makes enqueueing idempotent: the same job is never queued twice while it exists.
+- The API and the worker are separate processes that share only the database and Redis.
+Tests: tests/conftest.py (FakeQueue replaces ArqQueue)
+"""
 
 from typing import Protocol
 

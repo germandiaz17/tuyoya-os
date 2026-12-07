@@ -1,3 +1,5 @@
+/** Login page: posts the admin password to /api/auth/login and stores the bearer token. */
+
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';

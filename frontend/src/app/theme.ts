@@ -1,3 +1,5 @@
+/** Light/dark theme service. The choice lives in localStorage ("tuyos-theme"). */
+
 import { Injectable, signal } from '@angular/core';
 
 export type ThemeName = 'light' | 'dark';

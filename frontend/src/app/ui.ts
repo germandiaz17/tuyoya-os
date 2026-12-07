@@ -1,3 +1,9 @@
+/**
+ * Presentation helpers shared by the pages: status labels and tones, groups for the Hoy page,
+ * money/phone/date formatting, and `nextStep`, which turns an order into the one thing the
+ * owner should do next. Pure functions, no HTTP.
+ */
+
 import type { Order, OrderEvent } from './api';
 
 export type Tone = 'red' | 'amber' | 'blue' | 'green' | 'gray';
@@ -35,7 +41,6 @@ export const GROUPS: Group[] = [
   { key: 'closed', title: 'Cerrados', tone: 'green', statuses: ['delivered', 'returned', 'cancelled'] },
 ];
 
-/** Raw Dropi status to show under the chip, or '' when it adds nothing over the label. */
 /** Short muted line describing the autonomous novelty action, or ''. */
 export function noveltyLine(o: { status: string; novelty_action?: { action: string; hint: string } | null }): string {
   const na = o.status === 'incident' ? o.novelty_action : null;
@@ -44,6 +49,7 @@ export function noveltyLine(o: { status: string; novelty_action?: { action: stri
   return `Acción: ${t[na.action] ?? na.action}`;
 }
 
+/** Raw Dropi status to show under the chip, or '' when it adds nothing over the label. */
 export function dropiNote(o: { status: string; dropi_status?: string | null }): string {
   const raw = (o.dropi_status ?? '').trim();
   if (!raw) return '';
@@ -128,6 +134,11 @@ export interface NextStep {
   tone: Tone;
 }
 
+/**
+ * The single next thing the owner should do for an order: what happened, a suggestion and a
+ * call to action (open chat, send a notice, copy CAS text, open Dropi, or nothing).
+ * Decided from the status, status_reason and the event log; `action: 'none'` means TuyOS handles it.
+ */
 export function nextStep(o: Order, events: OrderEvent[] = []): NextStep {
   const reason = (o.status_reason ?? '').trim();
   const lastCustomer = [...events].reverse().find((e) => e.type === 'customer_message');

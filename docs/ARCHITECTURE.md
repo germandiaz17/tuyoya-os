@@ -1,6 +1,6 @@
 # Arquitectura de TuyOS
 
-Este documento describe los componentes, el ciclo de estados del pedido, la capa de Dropi, el manejo de errores y el modo demo. Las rutas de archivos son relativas a `backend/`.
+Este documento describe los componentes, el ciclo de estados del pedido, los flujos principales (pedido nuevo, despacho a Dropi, seguimiento del envío), la capa de Dropi, el manejo de errores y el modo demo. Las rutas son las del repositorio (carpetas `backend/` y `frontend/`). Los números salen de un script (`make verify`).
 
 ## 1. Componentes y procesos
 
@@ -27,8 +27,8 @@ flowchart LR
 
 | Proceso | Qué hace |
 |---|---|
-| `api` (`app/main.py`) | Recibe los webhooks (Shopify, WhatsApp, Dropi), sirve la API del panel (`/api/...`), el servidor MCP de TuyOS para agentes (`/agent/<AGENT_TOKEN>/mcp`, `app/agent_mcp.py`) y, en modo demo, `/api/demo/*`. Aplica las migraciones de Alembic al arrancar. |
-| `worker` (`app/worker.py`, arq) | Ejecuta los trabajos encolados (validar pedido, pedir datos, enviar confirmación, recordatorios, responder al cliente) y los crons de la tabla siguiente. |
+| `api` (`backend/app/main.py`) | Recibe los webhooks (Shopify, WhatsApp, Dropi), sirve la API del panel (`/api/...`), el servidor MCP de TuyOS para agentes (`/agent/<AGENT_TOKEN>/mcp`, `backend/app/agent_mcp.py`) y, en modo demo, `/api/demo/*`. Aplica las migraciones de Alembic al arrancar. |
+| `worker` (`backend/app/worker.py`, arq) | Ejecuta los trabajos encolados (validar pedido, pedir datos, enviar confirmación, recordatorios, responder al cliente) y los crons de la tabla siguiente. |
 | `web` | Panel Angular (PWA) y proxy inverso: `/api` y `/webhooks` van a la API, el resto es la aplicación. |
 | `db` / `redis` | Postgres (pedidos, eventos, mensajes, `settings`) y cola de trabajos. |
 
@@ -41,55 +41,110 @@ Crons del worker (`WorkerSettings.cron_jobs`):
 | `sweep_shipments` | 08:00 y 19:30 (hora de Bogotá) | Barrido de envíos detenidos y pedidos sin guía; avisa del saldo cuando el cliente de Dropi lo permite (con el MCP no hay herramienta de saldo). |
 | `push_attention` | cada minuto | Notificación Web Push de lo que requiere decisión del dueño. |
 
+`WorkerSettings` (`backend/app/worker.py:WorkerSettings`) registra <!-- metric:worker_jobs -->13<!-- /metric --> funciones y <!-- metric:cron_entries -->6<!-- /metric --> entradas de cron: son cuatro trabajos distintos, porque `sweep_shipments` aparece dos veces (mañana y tarde).
+
 ## 2. Ciclo de estados del pedido
 
-Los estados son `OrderStatus` en `app/models.py`. Las transiciones salen de `app/worker.py`, `app/services/review.py`, `app/services/conversations.py` y `app/services/shipments.py` (`apply_shipment`, la única tabla que traduce estados de Dropi).
+Los estados son `OrderStatus` en `backend/app/models.py` (<!-- metric:order_statuses -->16<!-- /metric --> en total). Cada arista del diagrama lleva la función que la produce; todas pasan por `set_status` (`backend/app/services/orders.py:set_status`), que registra el estado anterior y el nuevo en el historial. `backend/app/services/shipments.py:apply_shipment` es el único punto que traduce un estado de Dropi: puede llevar un pedido de cualquier estado de envío a cualquier otro que indique `classify`, así que las aristas de envío del diagrama son las del camino normal, no las únicas posibles.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> received: webhook de Shopify
-    received --> test: etiqueta de prueba (R12)
-    received --> validated: pasa R1, R2 y R5
-    received --> needs_info: falta ciudad o datos (R2, R5)
-    received --> exception: zona bloqueada (R1)
-    needs_info --> validated: el cliente completa los datos
-    validated --> awaiting_confirmation: pasa R3 y R4, se envía el WhatsApp
-    validated --> exception: R3 o R4 bloquean
-    awaiting_confirmation --> confirmed: el cliente confirma
-    awaiting_confirmation --> cancelled: el cliente cancela
-    awaiting_confirmation --> exception: sin respuesta tras 2 recordatorios
-    confirmed --> awaiting_guide: creado en Dropi (PENDIENTE)
-    confirmed --> dispatched: Dropi ya tiene guía
-    confirmed --> exception: duplicado o rechazo de Dropi
-    awaiting_guide --> dispatched: GUIA GENERADA
-    dispatched --> in_transit
-    in_transit --> at_office
-    in_transit --> incident: novedad
-    incident --> in_transit: novedad solucionada
-    in_transit --> delivered
-    at_office --> delivered
-    in_transit --> returning
-    incident --> returning
-    at_office --> returning
-    returning --> returned
+    [*] --> received: upsert_from_shopify
+    received --> test: upsert_from_shopify R12
+    received --> validated: process_new_order con review_order
+    received --> needs_info: process_new_order con review_order
+    received --> exception: process_new_order R1
+    needs_info --> validated: revalidate_order o patch_order
+    needs_info --> exception: send_missing_info sin telefono
+    validated --> awaiting_confirmation: send_confirmation
+    confirmed --> exception: dispatch_confirmed (R3, R4 o R6 retienen el despacho)
+    validated --> confirmed: order_action o _confirmar
+    awaiting_confirmation --> confirmed: handle_inbound o _confirmar o order_action
+    awaiting_confirmation --> cancelled: handle_inbound o order_action
+    awaiting_confirmation --> exception: remind_confirmation sin respuesta
+    confirmed --> awaiting_guide: dispatch_confirmed con apply_shipment
+    confirmed --> dispatched: dispatch_confirmed con apply_shipment
+    confirmed --> exception: dispatch_confirmed
+    awaiting_guide --> dispatched: apply_shipment
+    dispatched --> in_transit: apply_shipment
+    in_transit --> at_office: apply_shipment
+    in_transit --> incident: apply_shipment
+    incident --> in_transit: apply_shipment
+    in_transit --> delivered: apply_shipment
+    at_office --> delivered: apply_shipment
+    in_transit --> returning: apply_shipment
+    incident --> returning: apply_shipment
+    at_office --> returning: apply_shipment
+    returning --> returned: apply_shipment
+    cancelled --> exception: apply_shipment si Dropi lo despacha
+    exception --> validated: review_order desde order_action o patch_order
+    exception --> confirmed: order_action o cambiar_estado_pedido
+    exception --> cancelled: order_action o cambiar_estado_pedido
     delivered --> [*]
     returned --> [*]
     cancelled --> [*]
     test --> [*]
-    exception --> validated: revisión del dueño
-    exception --> cancelled: el dueño cancela
 ```
 
-Un pedido `confirmed` cuyo pedido en Dropi sigue en `PENDIENTE CONFIRMACION` conserva el estado y lleva el motivo «Confirmar en Dropi: pedido N»; aparece en «Requiere tu decisión». Los estados finales (`delivered`, `returned`, `test`) no se sobrescriben: los cambios posteriores de Dropi solo quedan en el historial.
+Qué función es cada una:
+
+| Función | Archivo |
+|---|---|
+| `upsert_from_shopify` | `backend/app/services/orders.py:upsert_from_shopify` |
+| `process_new_order`, `revalidate_order`, `send_missing_info`, `send_confirmation`, `remind_confirmation`, `dispatch_confirmed` | `backend/app/worker.py:process_new_order`, `backend/app/worker.py:revalidate_order`, `backend/app/worker.py:send_missing_info`, `backend/app/worker.py:send_confirmation`, `backend/app/worker.py:remind_confirmation`, `backend/app/worker.py:dispatch_confirmed` |
+| `review_order` (reglas R1, R2 y R5) | `backend/app/services/review.py:review_order` |
+| `handle_inbound` (botón o texto del cliente por WhatsApp) | `backend/app/services/conversations.py:handle_inbound` |
+| `_confirmar` (el asistente de chat) | `backend/app/services/assistant.py:_confirmar` |
+| `order_action`, `patch_order` (decisiones del dueño en el panel) | `backend/app/api/orders.py:order_action`, `backend/app/api/orders.py:patch_order` |
+| `cambiar_estado_pedido` (agente, solo por orden del dueño) | `backend/app/agent_mcp.py:cambiar_estado_pedido` |
+| `apply_shipment` | `backend/app/services/shipments.py:apply_shipment` |
+
+Un pedido `confirmed` cuyo pedido en Dropi sigue en `PENDIENTE CONFIRMACION` conserva el estado y lleva el motivo «Confirmar en Dropi: pedido N»; aparece en «Requiere tu decisión» y `backend/app/worker.py:_recheck_pending` lo vuelve a consultar cada minuto. Los estados finales (`delivered`, `returned`, `test`) no se sobrescriben: los cambios posteriores de Dropi solo quedan en el historial (`tests/test_dropi_sync.py::test_delivered_stays_closed`). Un pedido en `exception` cuya causa no viene de Dropi tampoco se sobrescribe desde Dropi (`tests/test_dropi_sync.py::test_non_dropi_exception_is_not_overwritten`).
+
+### 2.1 Pedido nuevo hasta la confirmación
+
+```mermaid
+sequenceDiagram
+    participant SH as Shopify
+    participant API as API webhooks_shopify
+    participant Q as Cola arq
+    participant W as Worker
+    participant D as MCP de Dropi
+    participant WA as WhatsApp
+    SH->>API: POST /webhooks/shopify con firma HMAC
+    API->>API: verify_hmac y un solo proceso por id de entrega
+    API->>API: upsert_from_shopify (etiqueta de prueba da estado test)
+    API->>Q: encolar process_new_order
+    Q->>W: process_new_order
+    W->>W: review_order aplica R1, R2 y R5
+    W->>Q: encolar send_confirmation (o send_missing_info)
+    Q->>W: send_confirmation
+    W->>W: dentro del horario silencioso se difiere el envio
+    W->>D: quote_shipping (con search_cities, list_departments y list_carriers)
+    W->>D: get_customer_fingerprint_profile
+    alt R3 o R4 bloquean
+        W->>W: estado exception, no se escribe al cliente
+    else pasa
+        W->>WA: plantilla de confirmacion
+        W->>W: estado awaiting_confirmation y recordatorios
+    end
+```
+
+Notas del diagrama:
+
+- `backend/app/services/risk.py:assess` es lo que llama a `McpDropi.quote_shipping` (R4) y a `McpDropi.fingerprint` (R3). Si alguna de las dos llamadas falla con un error de Dropi, la regla correspondiente no se evalúa y queda un evento `risk_warning` («R4 sin verificar» o «R3 sin verificar»); el pedido sigue. «Ninguna transportadora cubre el destino» sí bloquea (`tests/test_risk_dispatch.py::test_no_coverage_blocks`).
+- La plantilla solo se envía si WhatsApp está configurado; si no, queda el evento `whatsapp_not_configured`. La demo usa un WhatsApp simulado.
+- `send_confirmation` toma un bloqueo de fila sobre el pedido para que dos trabajos del mismo pedido no manden la plantilla dos veces (con Postgres; los tests usan SQLite).
+- Si la plantilla falla, queda `whatsapp_send_failed` y el trabajo se reintenta (`max_tries` del worker).
 
 ## 3. Capa de Dropi
 
-`get_dropi()` (`app/services/dropi.py`) elige el cliente según la configuración:
+`get_dropi()` (`backend/app/services/dropi.py`) elige el cliente según la configuración:
 
 | Condición | Cliente | Notas |
 |---|---|---|
 | `DEMO_MODE=true` | `DemoDropi` | Simulador sobre la misma capa MCP; con MCP real conectado funciona en modo híbrido. |
-| Dropi MCP conectado (OAuth o `DROPI_MCP_TOKEN`) | `McpDropi` | Camino normal: `app/services/dropi_mcp.py`. |
+| Dropi MCP conectado (OAuth o `DROPI_MCP_TOKEN`) | `McpDropi` | Camino normal: `backend/app/services/dropi_mcp.py`. |
 | `DROPI_INTEGRATION_KEY` | `HttpDropi` (cliente heredado) | API de Integraciones, para sandbox. Hogar de `DropiError` y de los comandos `dropi-token`, `dropi-probe` y `dropi-test-order`. |
 | Ninguno | `NullDropi` | Dropi desactivado: no se crea ni consulta nada. |
 
@@ -97,21 +152,80 @@ Detalles de `McpDropi` / `DropiMcpSession`:
 
 - **Transporte:** streamable HTTP contra `DROPI_MCP_URL`, con token OAuth guardado en la tabla `settings` (login desde Integraciones) o token estático como alternativa.
 - **Parser TOON:** las herramientas devuelven texto `clave: valor` con tablas `nombre[N]{col,col}:`; `parse_toon` lo convierte en estructuras. Si el servidor devuelve `structuredContent`, se prefiere.
-- **Traza `tool_call`:** cada llamada deja un evento en el pedido con herramienta, argumentos sin datos largos (el teléfono se reduce a sus últimos 4 dígitos), resumen en español (máx. 140 caracteres), `ok` y milisegundos. Si falló, incluye `error` (sin teléfonos, correos ni tokens). El panel los muestra en el historial.
+- **Traza `tool_call`:** las llamadas del despacho (`list_orders`, `create_order`), las lecturas de `get_order` que traen un estado nuevo de Dropi y las herramientas del asistente dejan un evento en el pedido con herramienta, argumentos sin datos largos (el teléfono se reduce a sus últimos 4 dígitos), resumen en español (máx. 140 caracteres), `ok` y milisegundos. Si falló, incluye `error` (sin teléfonos, correos ni tokens). El panel los muestra en el historial. Los resultados de R3 y R4 no son `tool_call`: quedan en `risk_assessed` y `risk_warning`.
 - **Cotización:** `quote_shipping` resuelve la ciudad (`search_cities`, `list_departments`) y las transportadoras (`list_carriers`); solo cuentan las filas con costo y sin error.
 
-## 4. Anti-duplicados
+## 4. Anti-duplicados y despacho a Dropi
 
-Shopify puede subir el pedido a Dropi por su cuenta (queda en `PENDIENTE CONFIRMACION`), así que crear a ciegas duplicaría. `dispatch_confirmed` (`app/worker.py`), por cada pedido confirmado y sin id de Dropi:
+Shopify puede subir el pedido a Dropi por su cuenta (queda en `PENDIENTE CONFIRMACION`), así que crear a ciegas duplicaría. `dispatch_confirmed` (`backend/app/worker.py:dispatch_confirmed`) corre cada minuto y, por cada pedido `confirmed` sin id de Dropi:
 
-1. Llama a `list_orders` (`McpDropi.find_orders`) con el teléfono y el nombre del cliente. Si la llamada falla, **no crea** y reintenta al minuto siguiente.
+1. Llama a `list_orders` (`backend/app/services/dropi_mcp.py:McpDropi.find_orders`) con el teléfono y luego con el nombre del cliente. **Si no puede comprobar que el pedido no existe, no lo crea y reintenta al minuto siguiente.** Eso cubre dos casos: una excepción (red, tiempo agotado) y una respuesta de error de `list_orders` cuando ningún término de búsqueda encuentra el pedido (en ese caso `find_orders` lanza `DropiRejected`, que `dispatch_confirmed` trata como cualquier fallo de la búsqueda). Si un término falla pero otro encuentra el pedido, se usa lo encontrado.
 2. Si hay pedidos vivos del cliente, vincula el primero que no pertenezca a otro pedido de TuyOS (`_linked_ids`) y emite `dropi_linked`. Si todos ya están vinculados a otro pedido pasa a `exception` («posible duplicado de #N»); si solo hay cancelados, también.
-3. Solo si no existe nada, arma la solicitud (`build_request`) y llama a `create_order`.
+3. Solo si no existe nada, arma la solicitud (`backend/app/services/dispatch.py:build_request`) y llama a `create_order`.
 4. Si el pedido vinculado sigue en `PENDIENTE CONFIRMACION`, `_recheck_pending` lo vuelve a consultar cada minuto con `get_order` hasta que el dueño lo confirme en Dropi.
+
+Tests: `tests/test_dispatch_mcp.py::test_links_pending_dropi_order_instead_of_creating`, `tests/test_dispatch_mcp.py::test_failed_lookup_never_creates`, `tests/test_dispatch_mcp.py::test_list_orders_tool_error_never_creates`, `tests/test_dropi_sync.py::test_dispatch_does_not_link_a_dropi_order_that_belongs_to_another`.
+
+```mermaid
+sequenceDiagram
+    participant C as Cron cada minuto
+    participant W as dispatch_confirmed
+    participant D as MCP de Dropi
+    participant DB as Historial del pedido
+    C->>W: pedidos confirmed sin id de Dropi
+    W->>D: list_orders por telefono y por nombre
+    alt sesion caida
+        W->>DB: dropi_auth_failed una sola vez, sigue confirmed
+    else la busqueda falla (excepcion o error sin resultados)
+        W->>DB: tool_call con ok falso, no se crea y se reintenta al minuto
+    else hay un pedido libre del cliente
+        W->>DB: dropi_linked y apply_shipment
+    else todos ya son de otro pedido o estan cancelados
+        W->>DB: estado exception para revision humana
+    else no existe
+        W->>D: create_order
+        alt creado
+            W->>DB: dropi_created y apply_shipment con PENDIENTE
+        else red o tiempo agotado
+            W->>DB: dropi_create_retry y espera de 2 o 10 minutos
+            Note over W,DB: tras 3 intentos dropi_create_failed y exception
+        else Dropi rechaza
+            W->>DB: dropi_create_failed y exception sin reintento
+        else error desconocido
+            W->>DB: dropi_create_failed y exception sin reintento
+        end
+    end
+```
+
+Cada reintento por red o tiempo agotado vuelve a ejecutar `list_orders` antes de crear, por si el intento anterior sí creó el pedido (`tests/test_risk_dispatch.py::test_transient_then_found_in_dropi_links_without_creating`).
+
+### 4.1 Seguimiento del envío
+
+Cada 15 minutos, `sync_statuses` copia a TuyOS el estado de Dropi de los pedidos abiertos. El mismo punto de entrada (`apply_shipment`) lo usan también el despacho, el webhook de Shopify cuando la integración Shopify-Dropi escribe la guía en el pedido, el webhook opcional de Dropi (que solo encola un barrido) y la herramienta `actualizar_envio` del servidor MCP de agentes.
+
+```mermaid
+flowchart TD
+    CR["Cron sync_statuses cada 15 minutos"] --> SS["sync_shipments: get_order por pedido abierto"]
+    SS --> APL["apply_shipment"]
+    APL --> NM["normalize: sin tildes, mayusculas, espacios"]
+    NM --> CL{"classify: texto de Dropi"}
+    CL -->|"estado de TuyOS"| ST["set_status con el motivo Dropi"]
+    CL -->|"informativo"| KS["el estado no cambia"]
+    CL -->|"desconocido"| UK["el estado no cambia y el evento dropi_status queda marcado unknown"]
+    APL --> CS{"estado cerrado: delivered, returned o test"}
+    CS -->|"si"| HI["solo se agrega el evento dropi_status"]
+    ST --> NT["avisos: despachado, sale a reparto, novedad, oficina"]
+    NT -->|"SYNC_AUTO_NOTICES activo"| JB["send_auto_notice por job_id"]
+    NT -->|"apagado"| NO["no se avisa al cliente"]
+```
+
+- `normalize` y `classify` son `backend/app/services/dropi_status.py:normalize` y `backend/app/services/dropi_status.py:classify`: una tabla exacta sobre el texto normalizado, con las variantes que el feed de Dropi devuelve con la codificación rota (`tests/test_dropi_status.py::test_broken_encoding_variants`).
+- Un texto desconocido o informativo no mueve el pedido; los desconocidos quedan marcados en el historial para añadirlos a la tabla (`tests/test_dropi_sync.py::test_unknown_text_keeps_state_and_flags_the_event`).
+- Los avisos salen una vez por cambio (`tests/test_dropi_sync.py::test_incident_notice_once_per_change`) y, desde la sincronización, solo si `SYNC_AUTO_NOTICES` está activo (la demo lo activa) (`tests/test_dropi_sync.py::test_sync_notices_only_when_flag_is_on`).
 
 ## 5. Errores y alertas
 
-**Errores tipados** (`app/services/dropi_errors.py`, sin dependencias de la aplicación):
+**Errores tipados** (`backend/app/services/dropi_errors.py`, sin dependencias de la aplicación):
 
 | Clase | Significado | Tratamiento |
 |---|---|---|
@@ -124,11 +238,11 @@ Shopify puede subir el pedido a Dropi por su cuenta (queda en `PENDIENTE CONFIRM
 
 **Sesión MCP** (`dropi_mcp.py`): `DropiMcpError(kind)` distingue `auth`, `timeout`, `network` y `rejected`. Un error JSON-RPC del servidor (código, mensaje y datos) se conserva como `rejected` con el detalle completo, sin segundo intento.
 
-**Despacho con reintento controlado** (`worker.dispatch_confirmed`): hasta 3 intentos por pedido, con esperas de 2 y 10 minutos; antes de cada intento se vuelve a ejecutar `list_orders` por si el anterior sí creó el pedido. Un transitorio agotado o un rechazo dejan el pedido en `exception` con `dropi_create_failed` (tipo, intentos, detalle). Un fallo de sesión deja el pedido `confirmed` y registra `dropi_auth_failed` una sola vez.
+**Despacho con reintento controlado** (`backend/app/worker.py:dispatch_confirmed`): hasta 3 intentos por pedido (`CREATE_MAX_ATTEMPTS`), con esperas de 2 y 10 minutos (`CREATE_BACKOFF`); antes de cada intento se vuelve a ejecutar `list_orders` por si el anterior sí creó el pedido. Un transitorio agotado o un rechazo dejan el pedido en `exception` con `dropi_create_failed` (tipo, intentos, detalle). Un fallo de sesión deja el pedido `confirmed` y registra `dropi_auth_failed` una sola vez.
 
-**Riesgo:** si `quote_shipping` falla con un error de Dropi, R4 se omite y el veredicto lleva una advertencia (`risk_warning` en el historial); R3 sigue evaluándose. «Ninguna transportadora cubre el destino» (respuesta válida sin filas utilizables) sí bloquea.
+**Riesgo:** si `quote_shipping` falla con un error de Dropi, R4 se omite y el veredicto lleva una advertencia (`risk_warning` en el historial); R3 sigue evaluándose (`tests/test_risk_dispatch.py::test_quote_failure_still_applies_r3`). Si falla la consulta de la huella, R3 se omite con la advertencia «R3 sin verificar» y el campo `fingerprint_error`; un comprador sin historial no genera advertencia (`tests/test_risk_dispatch.py::test_fingerprint_failure_leaves_an_r3_warning`, `tests/test_risk_dispatch.py::test_no_fingerprint_history_is_not_a_warning`). «Ninguna transportadora cubre el destino» (respuesta válida sin filas utilizables) sí bloquea.
 
-**Alertas de integración** (`app/services/alerts.py`): si la sesión de Dropi se cae (refresco de OAuth fallido o 401), se guarda la alerta `dropi` en `settings` y se envía un push («Dropi desconectado»), como máximo cada 6 horas. `GET /api/integrations/alerts` la expone y el panel muestra un banner con «Reconectar». La alerta se limpia al reconectar, al probar la conexión con éxito o cuando una llamada vuelve a salir bien.
+**Alertas de integración** (`backend/app/services/alerts.py`): si la sesión de Dropi se cae (refresco de OAuth fallido o 401), se guarda la alerta `dropi` en `settings` y se envía un push («Dropi desconectado»), como máximo cada 6 horas. `GET /api/integrations/alerts` la expone y el panel muestra un banner con «Reconectar». La alerta se limpia al reconectar, al probar la conexión con éxito o cuando una llamada vuelve a salir bien.
 
 ## 6. Modo demo
 

@@ -1,3 +1,10 @@
+/**
+ * Activity list of the tools used on an order: renders the `tool_call` events of its log.
+ * Each row shows the server (Dropi MCP or TuyOS), tool name, summary, latency and, on failure,
+ * the error text. Events are written by the backend (worker, sweep and assistant); this component
+ * only reads them.
+ */
+
 import { Component, computed, input } from '@angular/core';
 import { OrderEvent, ToolCallData } from './api';
 import { ago, fullDate } from './ui';

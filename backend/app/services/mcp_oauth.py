@@ -1,8 +1,14 @@
 """OAuth 2.1 (PKCE S256) client for a remote MCP server: discovery, dynamic client registration,
 authorization-code exchange and token refresh. Used for Dropi's MCP (https://mcp.dropi.co/mcp).
 
-Everything is stored in one row of the `settings` table (key `dropi_mcp_auth`, JSON). Tokens are
-never logged. The HTTP transport is injectable (`set_transport`) so tests never touch the network.
+Why: Dropi's MCP is reached with the owner's own login, so TuyOS needs no stored password.
+Invariants:
+- Everything lives in one row of the `settings` table (key `dropi_mcp_auth`, JSON).
+- Tokens are never logged; the pending login attempt expires (PENDING_TTL) and is single use.
+- A login Dropi refuses to renew is dropped and raises the "dropi" panel alert.
+- The HTTP transport is injectable (`set_transport`) so tests never touch the network.
+On failure: McpOAuthError with a message safe to show in the panel.
+Tests: tests/test_integrations.py, tests/test_dropi_alerts.py
 """
 
 import asyncio
@@ -31,7 +37,8 @@ log = logging.getLogger(__name__)
 
 SETTING_KEY = "dropi_mcp_auth"
 PENDING_TTL = 15 * 60  # seconds an authorization attempt stays valid
-REFRESH_MARGIN = 60  # refresh when fewer seconds than this are left
+REFRESH_MARGIN = 10 * 60  # renew the access token when fewer seconds than this are left
+TRANSIENT_STATUSES = {408, 425, 429, 500, 502, 503, 504}  # Dropi hiccup: keep the login
 CALLBACK_PATH = "/api/integrations/dropi/callback"
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
@@ -205,6 +212,11 @@ class McpOAuth:
         return body if isinstance(body, dict) else None
 
     async def discover(self) -> Discovery:
+        """Find the authorization server of the MCP URL (protected-resource metadata, then the 401
+        challenge) and read its metadata.
+
+        Raises: McpOAuthError when no OAuth metadata exists (use DROPI_MCP_TOKEN instead).
+        """
         mcp_url = self.mcp_url
         origin = _origin(mcp_url)
         path = urlparse(mcp_url).path.rstrip("/")
@@ -267,6 +279,11 @@ class McpOAuth:
     # --- registration + start ----------------------------------------------------------
 
     async def _register(self, discovery: Discovery, state: dict[str, Any]) -> str:
+        """Return the client_id for this redirect URI, registering TuyOS dynamically if needed.
+
+        A stored registration is reused while redirect URI and issuer are unchanged.
+        Raises: McpOAuthError when the server has no registration endpoint or refuses it.
+        """
         redirect_uri = self.redirect_uri
         client = state.get("client") or {}
         if (
@@ -354,6 +371,11 @@ class McpOAuth:
     # --- tokens ------------------------------------------------------------------------
 
     async def _token_request(self, data: dict[str, str], state: dict[str, Any]) -> dict[str, Any]:
+        """POST to the token endpoint and return the JSON body with an access_token.
+
+        Raises: McpOAuthError; `status` is set when Dropi answered with an HTTP error (the login is
+        dead) and absent on network trouble (the tokens are kept).
+        """
         endpoint = (state.get("metadata") or {}).get("token_endpoint")
         if not endpoint:
             raise McpOAuthError("Falta iniciar la conexión con Dropi")
@@ -395,6 +417,12 @@ class McpOAuth:
         state["last_error"] = None
 
     async def finish(self, code: str, nonce: str) -> None:
+        """Exchange the authorization code for tokens (PKCE verifier from the pending attempt).
+
+        Raises: McpOAuthError for an unknown or expired `nonce`, a missing code or a refused
+        exchange.
+        Clears the "dropi" alert on success.
+        """
         async with self._lock:
             state = await self.load()
             pending = dict(state.get("pending") or {})
@@ -455,11 +483,18 @@ class McpOAuth:
                     state,
                 )
             except McpOAuthError as exc:
-                if getattr(exc, "status", 0):  # Dropi said no: the login is dead
+                status = getattr(exc, "status", 0)
+                if status and status not in TRANSIENT_STATUSES:
+                    # Another process (API vs worker) may have rotated the refresh token just
+                    # before us: if the stored one changed, the login is alive, so use it.
+                    fresh = await self.load()
+                    fresh_tokens = fresh.get("tokens") or {}
+                    if fresh_tokens.get("refresh_token") not in (None, tokens["refresh_token"]):
+                        return
                     await self._disconnect_with_error(
                         state, f"No se pudo renovar la sesión de Dropi; vuelve a conectar. {exc}"
                     )
-                else:  # network trouble: keep the tokens, try again later
+                else:  # network trouble or Dropi overloaded: keep the tokens, try again later
                     state["last_error"] = str(exc)
                     await self.save(state)
                 raise McpOAuthError(state["last_error"]) from exc
@@ -467,6 +502,7 @@ class McpOAuth:
             await self.save(state)
 
     async def _disconnect_with_error(self, state: dict[str, Any], message: str) -> None:
+        """Drop the tokens, remember `message` and raise the "dropi" alert."""
         state["tokens"] = None
         state["last_error"] = message
         await self.save(state)
@@ -488,6 +524,10 @@ class McpOAuth:
         return str(tokens["access_token"])
 
     async def disconnect(self) -> None:
+        """Forget tokens, pending attempts and tools and clear the alert.
+
+        The client registration is kept, so reconnecting does not register again.
+        """
         state = await self.load()
         for key in ("tokens", "pending", "last_error", "tools"):
             state.pop(key, None)
@@ -495,6 +535,7 @@ class McpOAuth:
         await clear_alert("dropi", session_factory=self._factory)
 
     async def status(self) -> dict[str, Any]:
+        """What the panel shows: connected, token expiry, last error and known tool names."""
         state = await self.load()
         tokens = state.get("tokens") or {}
         return {

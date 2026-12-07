@@ -413,6 +413,16 @@ async def test_create_order(dropi):
     assert sent["notes"] == "Pedido Shopify #1001 · TuyOS"
 
 
+async def test_create_order_rejection_is_not_retried_with_another_carrier(dropi):
+    """The carrier is the owner's rule (cheapest, or the office's): Dropi never picks it."""
+    api, client = dropi
+    client.replies["create_order"] = "Error: core rejected the request"
+    with pytest.raises(DropiError):
+        await api.create_order(order_request(carrier_id=5))
+    sent = [c[1] for c in client.calls if c[0] == "create_order"]
+    assert len(sent) == 1 and sent[0]["distribution_company_id"] == 5
+
+
 async def test_create_order_failure(dropi):
     api, client = dropi
     client.replies["create_order"] = "Error: ciudad inválida"

@@ -218,9 +218,9 @@ async def test_token_refresh_near_expiry(dropi_auth, session_factory):
     oauth = make_oauth(session_factory, clock=lambda: now[0])
     nonce = parse_qs(urlparse(await oauth.start()).query)["state"][0]
     await oauth.finish("c", nonce)
-    now[0] += 3000
+    now[0] += 2000
     assert await oauth.access_token() == "access-1"  # still valid, no refresh
-    now[0] += 560  # 40 s left
+    now[0] += 1000  # 600 s left: inside the 10-minute renewal margin
     assert await oauth.access_token() == "access-2"
     form = dropi_auth.token_calls[-1]
     assert form["grant_type"] == "refresh_token" and form["refresh_token"] == "refresh-1"

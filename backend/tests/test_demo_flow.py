@@ -86,8 +86,15 @@ async def test_full_flow_through_the_api(demo_env, client, auth, session_factory
 
 async def test_risky_scenario_goes_to_exception_r3(demo_env, client, auth):  # noqa: F811
     step = await post(client, auth, "/orders", {"scenario": "riesgoso", "product": "olla"})
-    assert step["order"]["status"] == "exception"
-    assert step["order"]["status_reason"].startswith("R3: comprador con 82% de devoluciones")
+    assert step["order"]["status"] == "awaiting_confirmation"  # written to anyway
+    assert "despacho en espera: R3: comprador con 82% de devoluciones" in step["order"][
+        "status_reason"]
+    order_id = step["order"]["id"]
+    await post(client, auth, "/inbound", {"order_id": order_id, "text": "Sí, confirmo"})
+    await post(client, auth, "/run", {"job": "dispatch"})
+    detail = await order_of(client, auth, order_id)
+    assert detail["status"] == "exception"
+    assert detail["status_reason"].startswith("R3: comprador con 82% de devoluciones")
 
 
 async def test_missing_data_scenario_asks_for_the_neighborhood(demo_env, client, auth):  # noqa: F811

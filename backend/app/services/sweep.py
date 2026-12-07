@@ -3,11 +3,15 @@
 `sync_shipments` copies Dropi's status of every open order into TuyOS through `apply_shipment`
 (the single path that maps Dropi to order states). It runs every 15 minutes (worker job) and at
 the start of each sweep.
-
 The sweep runs twice a day (08:00 and 19:30 Bogotá) and on demand from the panel. It produces a
 report with: incidents (novedad), stalled shipments, orders waiting for their guide, orders being
 returned, orders waiting at the carrier office, wallet balance. Customers with an order at the
 office get up to 3 reminders (day 0, 2 and 4).
+Invariants:
+- Only reads Dropi; it never creates or cancels Dropi orders.
+- Without a configured Dropi the report is returned empty (`configured: false`).
+- The wallet balance is None with the MCP (it has no wallet tool), so no balance alert.
+Tests: tests/test_sweep.py, tests/test_dropi_sync.py, tests/test_reminders.py
 """
 
 import logging
@@ -41,6 +45,7 @@ def _aware(value: datetime) -> datetime:
 
 
 def _is_stalled(status: OrderStatus, days: int, settings: Settings) -> bool:
+    """True when a dispatched or in-transit order has not changed for its threshold days."""
     if status == OrderStatus.DISPATCHED:
         return days >= settings.dispatched_stalled_days
     if status == OrderStatus.IN_TRANSIT:
@@ -72,6 +77,10 @@ async def _remind_office(
     whatsapp: WhatsAppClient,
     settings: Settings,
 ) -> bool:
+    """Send the next office-pickup reminder if its day has come; True when one was sent.
+
+    Reminders are counted from `office_reminder` events, so a rerun never repeats one.
+    """
     sent = sum(1 for e in order.events if e.type == "office_reminder")
     if sent >= len(OFFICE_REMINDER_DAYS) or days < OFFICE_REMINDER_DAYS[sent]:
         return False
@@ -183,6 +192,11 @@ async def run_sweep(
     settings: Settings,
     now: datetime | None = None,
 ) -> dict[str, Any]:
+    """Sync statuses, then build the report of orders that need attention.
+
+    Each open order lands in one bucket (incident, returning, awaiting guide, stalled, at office).
+    Orders missing in Dropi are listed apart. Office reminders are sent here, at most 3 per order.
+    """
     now = now or datetime.now(UTC)
     report: dict[str, Any] = {
         "at": now.isoformat(),

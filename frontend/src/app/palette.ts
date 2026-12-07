@@ -1,3 +1,9 @@
+/**
+ * Command palette (Ctrl/Cmd+K or "/"): search orders, chats and pages from one box.
+ * Orders and conversations are fetched once and cached for 30 s; matching is accent-insensitive
+ * and also finds phones with or without the +57 prefix.
+ */
+
 import { Component, ElementRef, HostListener, Injectable, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import { Api, Conversation, Order } from './api';

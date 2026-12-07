@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.models import OrderStatus
+from app.models import Order, OrderStatus
 from app.services import notices as notices_service
 from tests.test_board import call
 from tests.test_board import mcp_db as mcp_db  # noqa: F401  (fixture)
@@ -39,6 +39,27 @@ async def test_agent_cancels_before_shipping_only(mcp_db, session_factory):  # n
     with pytest.raises(Exception, match="ya no admite"):
         await call("cambiar_estado_pedido", agente="Agente de excepciones", pedido="#1",
                    accion="cancelar")
+
+
+async def test_agent_reopens_a_cancelled_order_that_never_reached_dropi(
+    mcp_db, session_factory  # noqa: F811
+):
+    await make_order(session_factory, status=OrderStatus.CANCELLED)
+    data = await call("cambiar_estado_pedido", agente="Agente de excepciones", pedido="#1",
+                      accion="confirmar", motivo="la clienta pidió recoger en oficina")
+    assert data["estado"] == "confirmed"
+
+
+async def test_agent_cannot_reopen_a_cancelled_order_with_dropi_id(
+    mcp_db, session_factory  # noqa: F811
+):
+    order_id = await make_order(session_factory, status=OrderStatus.CANCELLED)
+    async with session_factory() as s:
+        (await s.get(Order, order_id)).dropi_order_id = "99000001"
+        await s.commit()
+    with pytest.raises(Exception, match="ya no admite"):
+        await call("cambiar_estado_pedido", agente="Agente de excepciones", pedido="#1",
+                   accion="confirmar")
 
 
 async def test_agent_cannot_touch_shipped_orders(mcp_db, session_factory):  # noqa: F811

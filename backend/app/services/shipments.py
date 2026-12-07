@@ -2,9 +2,15 @@
 
 Callers: the dispatch job, the 15-minute sync and the sweep (Dropi's MCP), the agents' tool
 `actualizar_envio`, and the Shopify webhook (Dropify writes the guide into the fulfillment).
-
 `apply_shipment` records the change and returns the customer notices it calls for; the caller
 queues them (worker job `send_auto_notice`), so a notice goes out once per change.
+Invariants:
+- One classifier (dropi_status.classify); statuses it does not know keep the order's state
+  and are flagged `unknown` in the `dropi_status` event.
+- Delivered, returned and test orders are not moved; a human decision (an exception that
+  did not come from Dropi) is not overwritten.
+- A cancelled order that Dropi still ships becomes an exception ("anúlalo en Dropi").
+Tests: tests/test_shipments.py, tests/test_dropi_sync.py, tests/test_notices.py
 """
 
 import logging
@@ -179,6 +185,9 @@ def apply_shipment(
 
 
 async def queue_notices(queue: Any, order: Order, notices: list[tuple[str, str]]) -> None:
+    """Enqueue `send_auto_notice` for each notice, with a job_id that repeats only for the same
+    state of the order, so a retry does not send the same notice twice.
+    """
     for template, reason in notices:
         await queue.enqueue(
             "send_auto_notice",

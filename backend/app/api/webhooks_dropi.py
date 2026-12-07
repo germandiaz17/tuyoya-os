@@ -20,12 +20,23 @@ router = APIRouter(prefix="/webhooks/dropi", tags=["webhooks"])
 DEBOUNCE_SECONDS = 20
 
 
-@router.post("", status_code=202)
+@router.post(
+    "",
+    status_code=202,
+    summary="Receive Dropi status webhook",
+    responses={
+        401: {"description": "Invalid token"},
+    },
+)
 async def receive(
     token: str = Query(default=""),
     settings: Settings = Depends(get_settings),
     queue: JobQueue = Depends(get_queue),
 ) -> dict[str, str]:
+    """Queue a debounced sweep_shipments (job id dropi-webhook, 20 s); the body is ignored.
+
+    Needs ?token= equal to DROPI_WEBHOOK_SECRET; fails closed while it is empty.
+    """
     secret = settings.dropi_webhook_secret
     if not secret or not hmac.compare_digest(token, secret):
         raise HTTPException(status_code=401, detail="invalid token")

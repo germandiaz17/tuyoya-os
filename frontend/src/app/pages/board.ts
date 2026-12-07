@@ -1,3 +1,9 @@
+/**
+ * Task board ("Tablero"): the work of the agents in columns (to approve, to do, doing, done).
+ * Reads and writes /api/board/tasks; the owner approves or rejects tasks that cost money or
+ * publish something (gates: producto, creativos, presupuesto).
+ */
+
 import { NgTemplateOutlet } from '@angular/common';
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';

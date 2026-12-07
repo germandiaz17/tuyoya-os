@@ -1,3 +1,9 @@
+/**
+ * Web Push in the browser: registers /sw.js, asks permission, subscribes with the backend's
+ * VAPID key (GET /api/push/key) and sends the subscription to POST /api/push/subscribe.
+ * The service worker only shows pushes; there is no offline cache.
+ */
+
 import { Injectable, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { Api } from './api';
@@ -23,6 +29,7 @@ export class Notifications {
     this.state.set((await reg.pushManager.getSubscription()) ? 'on' : 'off');
   }
 
+  /** Asks permission, subscribes this browser and registers it with the backend. 503 = no VAPID keys. */
   async enable() {
     this.error.set('');
     try {

@@ -1,14 +1,16 @@
 """Order validation rules (pure functions, no I/O).
 
 Implemented here: R1 (blocked zones), R2 (basic city sanity) and R5 (complete contact and
-address data). R3 (return-risk profile) and R4 (freight quote) need Dropi data and are added
-once the Dropi integration exists.
-
+address data). R3 and R4 need Dropi data and live in risk.py.
 Address check (R5), Colombian formats:
 - Nomenclature: "Calle 10 # 20-30", "Cra 5 12 30" -> street type plus three numbers.
 - Blocks: "Mz 4 casa 12" -> manzana plus casa/lote number.
 - Descriptive or rural: "Vereda La Esperanza finca El Roble" -> enough words to find it.
 Urban addresses also need the neighborhood (barrio), unless `require_neighborhood` is off.
+Invariants:
+- No I/O and no clock: the same facts always give the same result.
+- Outcome OK, NEEDS_INFO (ask the customer) or EXCEPTION (a human decides, e.g. blocked zone).
+Tests: tests/test_validation.py
 """
 
 import re
@@ -85,6 +87,7 @@ MIN_DESCRIPTIVE_WORDS = 6
 
 
 def is_office_pickup(address1: str, address2: str = "") -> bool:
+    """True when the address is a carrier office pickup (no street address needed)."""
     tokens = set(words(f"{address1} {address2}"))
     if tokens & CARRIER_WORDS:
         return True
@@ -106,6 +109,10 @@ def address_kind(address1: str, address2: str = "") -> str:
 
 
 def address_is_complete(address1: str, address2: str) -> bool:
+    """True when the address has what its kind needs (see the module docstring).
+
+    Office pickups always pass; rural and descriptive addresses are judged by word count.
+    """
     kind = address_kind(address1, address2)
     if kind == "office":
         return True
@@ -125,6 +132,7 @@ def address_is_complete(address1: str, address2: str) -> bool:
 
 
 def has_neighborhood(address1: str, address2: str) -> bool:
+    """True when the address says a barrio: a keyword, or a meaningful word in address2."""
     if any(t in NEIGHBORHOOD_WORDS for t in words(f"{address1} {address2}")):
         return True
     leftover = [t for t in words(address2) if t not in UNIT_WORDS and not t.isdigit()]
@@ -161,6 +169,10 @@ def missing_fields(facts: OrderFacts, require_neighborhood: bool = True) -> list
 def validate(
     facts: OrderFacts, blocked_keys: list[str], require_neighborhood: bool = True
 ) -> ValidationResult:
+    """Apply R1 first, then R2/R5, and return the outcome with the rule and missing fields.
+
+    R1 wins over missing data: a blocked zone is not worth asking the customer to complete.
+    """
     zone = blocked_zone(facts, blocked_keys)
     if zone:
         return ValidationResult(

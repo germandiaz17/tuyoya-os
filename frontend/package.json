@@ -1,6 +1,8 @@
 {
   "name": "web",
   "version": "0.0.0",
+  "description": "TuyOS panel: Angular PWA for order operations on cash-on-delivery dropshipping in Colombia",
+  "license": "MIT",
   "scripts": {
     "ng": "ng",
     "start": "ng serve",

@@ -23,6 +23,7 @@ def _aware(value: datetime) -> datetime:
 
 
 class MessageOut(BaseModel):
+    """One WhatsApp message, inbound or outbound."""
     model_config = ConfigDict(from_attributes=True)
     id: int
     order_id: int | None
@@ -34,6 +35,7 @@ class MessageOut(BaseModel):
 
 
 class ConversationOut(BaseModel):
+    """Inbox row: last message of a phone plus its latest order."""
     phone: str
     customer_name: str | None
     order_id: int | None
@@ -46,6 +48,7 @@ class ConversationOut(BaseModel):
 
 
 class ThreadOut(BaseModel):
+    """Full conversation of a phone with its orders and 24 h window."""
     phone: str
     customer_name: str | None
     orders: list[dict]
@@ -55,6 +58,7 @@ class ThreadOut(BaseModel):
 
 
 class SendIn(BaseModel):
+    """Free text to send inside the 24 h window."""
     text: str = Field(min_length=1, max_length=4000)
 
 
@@ -80,10 +84,19 @@ async def _window(session: AsyncSession, phone: str) -> datetime | None:
     return closes if closes > datetime.now(UTC) else None
 
 
-@router.get("", response_model=list[ConversationOut])
+@router.get(
+    "",
+    response_model=list[ConversationOut],
+    summary="List WhatsApp conversations",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
 async def list_conversations(
     unread_only: bool = False, session: AsyncSession = Depends(get_session)
 ) -> list[ConversationOut]:
+    """One row per customer phone, newest first, with the last message and the unread count.
+
+    unread_only hides conversations with nothing unread.
+    """
     last_ids = select(func.max(Message.id)).group_by(Message.phone)
     lasts = (await session.execute(select(Message).where(Message.id.in_(last_ids)))).scalars().all()
     unread = dict(
@@ -121,8 +134,18 @@ async def list_conversations(
     return out
 
 
-@router.get("/{phone}", response_model=ThreadOut)
+@router.get(
+    "/{phone}",
+    response_model=ThreadOut,
+    summary="Get one conversation",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "No messages for that phone"},
+        422: {"description": "Invalid phone number"},
+    },
+)
 async def get_thread(phone: str, session: AsyncSession = Depends(get_session)) -> ThreadOut:
+    """Messages for a phone, its orders and whether the 24 h free-text window is still open."""
     phone = _phone(phone)
     messages = (
         (await session.execute(select(Message).where(Message.phone == phone).order_by(Message.id)))
@@ -150,8 +173,16 @@ async def get_thread(phone: str, session: AsyncSession = Depends(get_session)) -
     )
 
 
-@router.post("/{phone}/read")
+@router.post(
+    "/{phone}/read",
+    summary="Mark a conversation as read",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        422: {"description": "Invalid phone number"},
+    },
+)
 async def mark_read(phone: str, session: AsyncSession = Depends(get_session)) -> dict[str, int]:
+    """Mark the unread inbound messages of that phone as read and return how many."""
     phone = _phone(phone)
     result = await session.execute(
         update(Message)
@@ -166,13 +197,29 @@ async def mark_read(phone: str, session: AsyncSession = Depends(get_session)) ->
     return {"marked": result.rowcount or 0}
 
 
-@router.post("/{phone}/messages", response_model=MessageOut, status_code=201)
+@router.post(
+    "/{phone}/messages",
+    response_model=MessageOut,
+    status_code=201,
+    summary="Send a WhatsApp text",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        409: {"description": "Customer window (24 h) closed: only templates can be sent"},
+        422: {"description": "Invalid phone number"},
+        502: {"description": "WhatsApp rejected the message"},
+        503: {"description": "WhatsApp not configured"},
+    },
+)
 async def send_message(
     phone: str,
     body: SendIn,
     session: AsyncSession = Depends(get_session),
     whatsapp: WhatsAppClient = Depends(get_whatsapp),
 ) -> Message:
+    """Send free text to the customer and store it as an outbound message.
+
+    Only inside the 24 h window; the latest order's pending reply is marked as handled.
+    """
     phone = _phone(phone)
     if not whatsapp.configured:
         raise HTTPException(status_code=503, detail="WhatsApp sin configurar")

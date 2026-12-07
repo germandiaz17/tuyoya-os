@@ -1,3 +1,5 @@
+/** TuyOS logo as an inline SVG component. */
+
 import { Component, input } from '@angular/core';
 
 /** TuyOS monogram: a "T" with a status dot at the end of its top bar. */

@@ -2,11 +2,13 @@
 
 Objetivo: mostrar en un minuto el flujo completo de TuyOS (pedido de Shopify, confirmación por WhatsApp, Dropi por MCP, seguimiento y entrega) y las llamadas a las herramientas del MCP de Dropi que lo hacen posible. Todo se conduce desde el menú **Demo** del panel (http://localhost:8081, contraseña `demo`).
 
+Vista previa del recorrido (generada desde la demo, datos ficticios): [docs/assets/demo-flujo.gif](assets/demo-flujo.gif).
+
 Antes de grabar: arranca la demo con los dos comandos del [README](../README.md#4-pruébalo-en-2-comandos), pulsa **Reiniciar datos de demo** y deja la pestaña de **Integraciones** a mano.
 
 | # | Tiempo | En pantalla | Voz (≤20 palabras) | Llamadas MCP visibles |
 |---|---|---|---|---|
-| 1 | 0-6 s | Demo, paso 1 «Llega un pedido de la tienda»; se abre el pedido y su historial. | «Llega un pedido contraentrega. Antes de escribirle al cliente, TuyOS cotiza el flete y revisa su historial de devoluciones.» | `quote_shipping`, `search_cities`, `get_customer_fingerprint_profile` (R3/R4) |
+| 1 | 0-6 s | Demo, paso 1 «Llega un pedido de la tienda»; se abre el pedido y su historial. | «Llega un pedido contraentrega. Antes de escribirle al cliente, TuyOS cotiza el flete y revisa su historial de devoluciones.» | `quote_shipping`, `search_cities`, `get_customer_fingerprint_profile` (R3/R4; se ven en el registro de llamadas del menú Demo, no en el historial del pedido) |
 | 2 | 6-13 s | Paso 2: el chat simulado de WhatsApp; el cliente responde «Sí, confirmo». | «El cliente confirma por WhatsApp. Si escribe algo distinto, un asistente con Claude lo entiende.» | (el asistente puede usar `buscar_ciudad` y `cotizar_envio`) |
 | 3 | 13-22 s | Paso 3 «TuyOS lo crea en Dropi (MCP)»; en el historial aparecen las dos llamadas. | «Primero pregunta a Dropi si el pedido ya existe, para no duplicarlo. Si no existe, lo crea.» | `list_orders` (¿ya existe?) y luego `create_order` |
 | 4 | 22-29 s | Paso 4: Dropi pasa a GUIA GENERADA; el pedido queda Despachado y sale el aviso al cliente. | «Dropi genera la guía, el pedido pasa a despachado y el cliente recibe su aviso automáticamente.» | `get_order` → Despachado + aviso por WhatsApp |

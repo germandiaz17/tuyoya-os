@@ -1,3 +1,14 @@
+"""Order persistence helpers: event log, status changes, Shopify upsert and manual edits.
+
+Why: every change to an order goes through `add_event` / `set_status`, so history is complete.
+Invariants:
+- The event log is append-only: functions here add events, never edit or delete them.
+- `set_status` always records a `status_changed` event with from, to and reason.
+- A manual edit (`edit_order`) is stored in `raw["tuyos_edit"]` and re-applied on later
+  Shopify updates of the same order.
+Tests: tests/test_order_actions.py, tests/test_shopify_webhook.py
+"""
+
 from decimal import Decimal
 from typing import Any
 
@@ -10,10 +21,15 @@ from app.services.shopify import ParsedOrder
 
 
 def add_event(order: Order, type_: str, source: str, data: dict[str, Any] | None = None) -> None:
+    """Append an event to the order's history (never edits existing events)."""
     order.events.append(OrderEvent(type=type_, source=source, data=data or {}))
 
 
 def set_status(order: Order, status: OrderStatus, reason: str, source: str = "system") -> None:
+    """Change the status and record who and why in a `status_changed` event.
+
+    Does not check that the transition is allowed: callers (apply_shipment, worker) decide.
+    """
     previous = order.status
     order.status = status
     order.status_reason = reason

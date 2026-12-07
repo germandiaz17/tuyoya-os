@@ -1,3 +1,12 @@
+"""Database engine and session factory (SQLAlchemy async).
+
+Why: one engine per process; the API and the worker build their sessions from `SessionLocal`.
+Invariants:
+- `expire_on_commit=False`: objects stay readable after commit (events are appended afterwards).
+- The URL comes from Settings.database_url (Postgres in production, SQLite in tests).
+Tests: tests/conftest.py (sets DATABASE_URL to in-memory SQLite and builds `session_factory`)
+"""
+
 from collections.abc import AsyncIterator
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine

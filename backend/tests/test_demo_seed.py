@@ -31,7 +31,10 @@ async def test_seed_leaves_the_ten_states(demo_env, session_factory, queue):  # 
     assert result["created"] == 10
     assert result["orders"] == EXPECTED
     orders = await orders_by_name(session_factory)
-    assert orders["#9003"].status_reason == "R3: comprador con 82% de devoluciones (Riesgosa)"
+    assert orders["#9003"].status_reason == (
+        "R3: comprador con 82% de devoluciones (Riesgosa)"
+        " · el cliente ya confirmó: decide si se despacha"
+    )
     assert orders["#9009"].status_reason.startswith("posible duplicado de #9005 (Dropi 9")
     assert orders["#9010"].status_reason.startswith("Confirmar en Dropi: pedido 9")
     assert orders["#9006"].novelty_action["action"] == "reofrecer"

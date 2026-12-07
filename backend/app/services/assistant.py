@@ -6,7 +6,15 @@ The model never decides whether an order ships. It can only:
 3. record that the customer clearly said yes (`confirmar_pedido`), asked to cancel
    (`solicitar_cancelacion`) or needs a person (`pasar_a_humano`).
 The validation and risk rules decide the order's status from the resulting data; cancelling is
-always a human decision. Every tool call is traced on the order as a `tool_call` event.
+always a human decision.
+Invariants:
+- 7 tools, 3 of them backed by Dropi (offered only when Dropi is on); the tool descriptions
+  in `TOOLS` are sent to the model as written.
+- Every tool call is traced on the order as a `tool_call` event; `execute_tool` never raises.
+- Confirming from VALIDATED runs risk.assess first: R3/R4 can still send the order to exception.
+- The shipping freight is internal: tool answers tell the model not to quote it.
+On failure: a tool error goes back to the model as text; the order data is not changed.
+Tests: tests/test_assistant.py, tests/test_assistant_tools.py
 """
 
 import json
@@ -306,6 +314,10 @@ async def _buscar_ciudad(ctx: ToolsCtx, args: dict[str, Any]) -> str:
 
 
 async def _pick_city(ctx: ToolsCtx, city: str, department: str) -> dict[str, Any]:
+    """Find Dropi's city row for the customer's city, narrowed by department when names repeat.
+
+    Raises: ToolError when search_cities finds nothing.
+    """
     result = await _mcp(
         ctx,
         "search_cities",
@@ -329,6 +341,11 @@ async def _pick_city(ctx: ToolsCtx, city: str, department: str) -> dict[str, Any
 
 
 async def _cotizar_envio(ctx: ToolsCtx, args: dict[str, Any]) -> str:
+    """Quote the cheapest carrier for the order's product to a city (cash on delivery).
+
+    Returns: text for the model with coverage and freight; the freight is marked internal.
+    Raises: ToolError when the product has no Dropi equivalent or the city is unknown.
+    """
     city = str(args.get("ciudad") or "").strip()
     department = str(args.get("departamento") or "").strip()
     if not city:
@@ -381,6 +398,11 @@ async def _estado_envio(ctx: ToolsCtx, args: dict[str, Any]) -> str:
 
 
 async def _actualizar_datos(ctx: ToolsCtx, args: dict[str, Any]) -> str:
+    """Save the data the customer corrected, then re-review the order.
+
+    Only NEEDS_INFO and AWAITING_CONFIRMATION orders are editable; a name is never replaced by a
+    shorter one. Returns what is still missing or the new status.
+    """
     order = ctx.order
     if order.status not in EDITABLE_STATUSES:
         raise ToolError(
@@ -410,6 +432,13 @@ async def _actualizar_datos(ctx: ToolsCtx, args: dict[str, Any]) -> str:
 
 
 async def _confirmar(ctx: ToolsCtx, args: dict[str, Any]) -> str:
+    """Mark the order confirmed after the customer clearly said yes.
+
+    Re-validates the data; from VALIDATED it also runs the Dropi risk rules first (a verdict that
+    blocks sends the order to exception and hands the chat to a person). R3/R4 warnings are
+    recorded as `risk_warning` events with rule "R3" or "R4".
+    Raises: ToolError when the status or the data do not allow confirming.
+    """
     order = ctx.order
     if order.status not in CONFIRMABLE:
         raise ToolError(f"el pedido está en estado {order.status}: no se puede confirmar")
@@ -425,7 +454,8 @@ async def _confirmar(ctx: ToolsCtx, args: dict[str, Any]) -> str:
         risk = await assess(order, get_dropi(), ctx.settings)
         if risk.warning:
             add_event(order, "risk_warning", "system",
-                      {"rule": "R4", "message": risk.warning, **risk.data})
+                      {"rule": "R3" if "fingerprint_error" in risk.data else "R4",
+                       "message": risk.warning, **risk.data})
         if not risk.ok:
             add_event(order, "risk_assessed", "system", {"ok": False, **risk.data})
             set_status(order, OrderStatus.EXCEPTION, risk.reason, "assistant")
@@ -535,6 +565,7 @@ TOOLS_BY_NAME = {t.name: t for t in TOOLS}
 
 
 def offered_tools(ctx: ToolsCtx) -> list[Tool]:
+    """Tools shown to the model: the Dropi-backed ones only when Dropi is on."""
     return [t for t in TOOLS if t.server != "dropi" or ctx.dropi_on]
 
 
@@ -643,6 +674,7 @@ _assistant: Assistant | None = None
 
 
 def get_assistant() -> Assistant:
+    """The process-wide Assistant (created on first use)."""
     global _assistant
     if _assistant is None:
         _assistant = Assistant(get_settings())

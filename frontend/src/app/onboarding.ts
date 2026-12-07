@@ -1,3 +1,9 @@
+/**
+ * "Primeros pasos" checklist on the Hoy page: one row per integration (Dropi, WhatsApp, Shopify,
+ * Claude) from GET /api/integrations, marked connected, simulated (demo) or missing.
+ * The owner can dismiss it; the choice is kept in localStorage.
+ */
+
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Api, Integration } from './api';

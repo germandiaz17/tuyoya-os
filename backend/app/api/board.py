@@ -15,6 +15,7 @@ router = APIRouter(prefix="/api/board", tags=["board"])
 
 
 class TaskIn(BaseModel):
+    """New board task as the owner creates it from the panel."""
     title: str
     description: str = ""
     department: str = ""
@@ -25,6 +26,7 @@ class TaskIn(BaseModel):
 
 
 class TaskPatch(BaseModel):
+    """Partial update of a board task; only the fields sent are changed."""
     status: str | None = None
     comment: str = ""
     title: str | None = None
@@ -37,6 +39,7 @@ class TaskPatch(BaseModel):
 
 
 class ProductIn(BaseModel):
+    """Board product to create or update (keyed by name)."""
     name: str
     stage: str | None = None
     dropi_product_id: int | None = None
@@ -49,13 +52,24 @@ def _fail(exc: Exception) -> HTTPException:
     return HTTPException(status_code=422, detail=str(exc))
 
 
-@router.get("/tasks")
+@router.get(
+    "/tasks",
+    summary="List board tasks",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        422: {"description": "Unknown status or filter value"},
+    },
+)
 async def tasks(
     status: str | None = None,
     assignee: str | None = None,
     product: str | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    """Tasks filtered by status, assignee or product, plus counts per status.
+
+    Same board the agents use through the MCP endpoint (app.agent_mcp).
+    """
     try:
         items = await board.list_tasks(session, status, assignee, product)
     except ValueError as exc:
@@ -66,8 +80,16 @@ async def tasks(
     }
 
 
-@router.post("/tasks")
+@router.post(
+    "/tasks",
+    summary="Create a board task",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        422: {"description": "Invalid task data"},
+    },
+)
 async def create(body: TaskIn, session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    """Create a task signed by the owner and return it with its comments."""
     try:
         task = await board.create_task(session, OWNER, **body.model_dump())
     except BoardError as exc:
@@ -77,8 +99,16 @@ async def create(body: TaskIn, session: AsyncSession = Depends(get_session)) -> 
     return board.task_dict(task, with_comments=True)
 
 
-@router.get("/tasks/{task_id}")
+@router.get(
+    "/tasks/{task_id}",
+    summary="Get a board task",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "Task not found"},
+    },
+)
 async def detail(task_id: int, session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    """One task with its comments."""
     try:
         task = await board.get_task(session, task_id)
     except BoardError as exc:
@@ -86,10 +116,21 @@ async def detail(task_id: int, session: AsyncSession = Depends(get_session)) -> 
     return board.task_dict(task, with_comments=True)
 
 
-@router.patch("/tasks/{task_id}")
+@router.patch(
+    "/tasks/{task_id}",
+    summary="Update a board task",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        422: {"description": "Invalid status or data"},
+    },
+)
 async def patch(
     task_id: int, body: TaskPatch, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
+    """Change the status or fields of a task as the owner, optionally adding a comment.
+
+    Returns the task with its comments.
+    """
     try:
         task = await board.get_task(session, task_id)
         data = body.model_dump(exclude_unset=True)
@@ -105,15 +146,28 @@ async def patch(
     return board.task_dict(task, with_comments=True)
 
 
-@router.get("/products")
+@router.get(
+    "/products",
+    summary="List board products",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
 async def products(session: AsyncSession = Depends(get_session)) -> list[dict[str, Any]]:
+    """Products tracked on the board."""
     return [board.product_dict(p) for p in await board.list_products(session)]
 
 
-@router.put("/products")
+@router.put(
+    "/products",
+    summary="Create or update a product",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        422: {"description": "Invalid product data"},
+    },
+)
 async def save_product(
     body: ProductIn, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
+    """Upsert a board product by name and return it."""
     data = body.model_dump()
     try:
         product = await board.set_product(session, data.pop("name"), **data)

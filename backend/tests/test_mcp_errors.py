@@ -217,3 +217,12 @@ async def test_all_carriers_with_error_means_no_coverage(api):
     )
     products = [{"id": 1, "price": 1000, "quantity": 1}]
     assert await dropi.quote_shipping("Villavicencio", "Meta", products) == []
+
+
+async def test_fingerprint_failure_raises_but_no_history_is_none(api):
+    dropi, client = api
+    client.replies["get_customer_fingerprint_profile"] = ConnectionError("down")
+    with pytest.raises(DropiUnavailable):
+        await dropi.fingerprint("3001234567")
+    client.replies["get_customer_fingerprint_profile"] = "No se encontró huella para este número"
+    assert await dropi.fingerprint("3001234567") is None

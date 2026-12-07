@@ -4,6 +4,10 @@
 None means "informational or unknown": the order keeps its state (apply_shipment flags the
 unknown ones so they show up in the history). Texts that Dropi's feed returns with a broken
 encoding (ENVO, DISTRIBUCIN...) are listed next to their good form.
+Invariants:
+- Exact table lookup on `normalize(text)`; no fuzzy matching.
+- Every line of tests/fixtures/dropi_statuses.txt must classify or be listed as informational.
+Tests: tests/test_dropi_status.py
 """
 
 import unicodedata

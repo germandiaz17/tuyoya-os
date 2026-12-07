@@ -1,9 +1,12 @@
-"""Real Dropi client (Integrations API, https://test-api.dropi.co/integrations until certified).
+"""Legacy Dropi Integrations API client (sandbox, https://test-api.dropi.co/integrations).
 
-Built from Dropi's integration PDF. What the PDF defines is implemented as written (headers,
+Why: kept from before the official MCP; `get_dropi()` uses it only when no MCP is connected
+and DROPI_INTEGRATION_KEY is set. The MCP path (`dropi_mcp.py`) is the one in production.
+Built from Dropi's integration PDF: what the PDF defines is implemented as written (headers,
 create order, orders by id). The shape of the *responses* of the city list and the freight
-quote is not in the PDF, so those parsers are tolerant and must be confirmed against the sandbox.
+quote is not in the PDF, so those parsers are tolerant and unconfirmed against the sandbox.
 Every call goes through DROPI_PROXY (SOCKS tunnel through the whitelisted VPS) when it is set.
+Tests: tests/test_dropi_http.py
 """
 
 import json

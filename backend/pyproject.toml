@@ -1,7 +1,15 @@
 [project]
 name = "tuyoya-os"
 version = "0.1.0"
-description = "TuyoYa OS - order automation platform for TuyoYa"
+description = "TuyOS: order operations for cash-on-delivery dropshipping in Colombia (Shopify, WhatsApp, Dropi MCP)"
+keywords = ["dropshipping", "cash-on-delivery", "colombia", "shopify", "whatsapp", "dropi", "mcp", "fastapi"]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Topic :: Office/Business",
+    "Typing :: Typed",
+]
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",

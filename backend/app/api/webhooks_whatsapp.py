@@ -1,3 +1,13 @@
+"""WhatsApp webhook: Meta's verification handshake and inbound messages and statuses.
+
+Why: customer replies and delivery receipts arrive here and drive the assistant.
+Invariants:
+- The X-Hub-Signature-256 HMAC is checked before the body is parsed.
+- The assistant answers after a debounce, so quick consecutive messages are read together.
+On failure: 401 on a bad signature, 403 on a failed verification handshake.
+Tests: tests/test_whatsapp.py
+"""
+
 import json
 import logging
 
@@ -15,21 +25,37 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks/whatsapp", tags=["webhooks"])
 
 
-@router.get("")
+@router.get(
+    "",
+    summary="Verify WhatsApp webhook",
+    responses={
+        403: {"description": "Verification failed"},
+    },
+)
 async def verify(
     hub_mode: str = Query(default="", alias="hub.mode"),
     hub_verify_token: str = Query(default="", alias="hub.verify_token"),
     hub_challenge: str = Query(default="", alias="hub.challenge"),
     settings: Settings = Depends(get_settings),
 ) -> PlainTextResponse:
-    """Meta calls this once when the webhook URL is registered."""
+    """Meta calls this once when the webhook URL is registered.
+
+    Echoes hub.challenge when hub.verify_token matches WHATSAPP_VERIFY_TOKEN.
+    """
     token = settings.whatsapp_verify_token
     if hub_mode == "subscribe" and token and hub_verify_token == token:
         return PlainTextResponse(hub_challenge)
     raise HTTPException(status_code=403, detail="verification failed")
 
 
-@router.post("", status_code=200)
+@router.post(
+    "",
+    status_code=200,
+    summary="Receive WhatsApp events",
+    responses={
+        401: {"description": "Invalid signature"},
+    },
+)
 async def receive(
     request: Request,
     x_hub_signature_256: str | None = Header(default=None),
@@ -37,6 +63,10 @@ async def receive(
     session: AsyncSession = Depends(get_session),
     queue: JobQueue = Depends(get_queue),
 ) -> dict[str, str]:
+    """Verify X-Hub-Signature-256, store inbound messages and delivery statuses.
+
+    Queues answer_customer (after a short debounce) and send_ack jobs.
+    """
     raw = await request.body()
     if not verify_signature(raw, x_hub_signature_256, settings.whatsapp_app_secret):
         raise HTTPException(status_code=401, detail="invalid signature")

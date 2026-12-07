@@ -1,7 +1,12 @@
-"""Core data model.
+"""Core data model: orders, their event log, messages and the settings table.
 
-Every change to an order is appended to `order_events`, so the panel can show the full
-history (who/what changed it and when) and the system can be audited.
+Why: the panel shows the full history of an order and the system is audited from it.
+Invariants:
+- Every change to an order is appended to `order_events`; events are not edited or deleted.
+- `OrderStatus` has 16 values; delivered, returned and test orders are final: Dropi
+  updates do not move them (see shipments.apply_shipment).
+- Test orders (R12) carry `is_test` and never reach Dropi.
+Tests: tests/test_shipments.py, tests/test_shopify_webhook.py
 """
 
 import enum

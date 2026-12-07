@@ -1,3 +1,9 @@
+/**
+ * Routes of the panel. Every page is lazy-loaded and, except /login, guarded by `authed`
+ * (a token in localStorage). Unknown paths and the root go to /resumen ("Hoy").
+ * /demo is routed always; the nav link only appears when the backend reports demo mode.
+ */
+
 import { inject } from '@angular/core';
 import { CanActivateFn, Router, Routes } from '@angular/router';
 import { Api } from './api';

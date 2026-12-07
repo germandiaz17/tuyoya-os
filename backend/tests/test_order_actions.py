@@ -36,9 +36,20 @@ async def test_cancel_and_final_states_locked(client, session_factory, auth):
     url = f"/api/orders/{order_id}/actions"
     r = await client.post(url, json={"action": "cancel"}, headers=auth)
     assert r.json()["status"] == "cancelled"
+    # Cancelled before Dropi had it: the owner can bring it back with a new confirmation.
     again = await client.post(f"/api/orders/{order_id}/actions", json={"action": "confirm"},
                               headers=auth)
-    assert again.status_code == 409
+    assert again.status_code == 200 and again.json()["status"] == "confirmed"
+
+
+async def test_cancelled_order_with_dropi_id_stays_closed(client, session_factory, auth):
+    order_id = await make_order(session_factory, status=OrderStatus.CANCELLED)
+    async with session_factory() as s:
+        (await s.get(Order, order_id)).dropi_order_id = "99000001"
+        await s.commit()
+    r = await client.post(f"/api/orders/{order_id}/actions", json={"action": "confirm"},
+                          headers=auth)
+    assert r.status_code == 409
 
 
 async def test_resend_confirmation_enqueues(client, session_factory, queue, auth):

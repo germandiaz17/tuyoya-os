@@ -1,8 +1,15 @@
-"""Dropi access for the shipment sweeps.
+"""Dropi access for the rest of TuyOS: the `DropiClient` contract and client selection.
 
-Dropi only offers an approved-partner API (pending). Until it is approved, `get_dropi()` returns
-a client that reports "not configured" and the sweeps skip. The real client will implement the
-same two methods, so nothing else changes.
+`get_dropi()` returns, in order:
+1. `DemoDropi` (the simulator) when DEMO_MODE is on;
+2. `McpDropi` when Dropi's MCP is connected (production);
+3. `HttpDropi` (legacy Integrations API) when DROPI_INTEGRATION_KEY is set;
+4. `NullDropi`, which reports `configured = False`, so sweeps and dispatch do nothing.
+Invariants:
+- Callers use only the `DropiClient` methods below; no caller knows which client it got.
+- Failures are DropiError subclasses (re-exported from dropi_errors).
+- Clients are cached; `reset_clients()` forgets them (tests, switching demo mode).
+Tests: tests/test_dropi_mcp.py, tests/test_demo_dropi.py, tests/test_dropi_http.py
 """
 
 from dataclasses import dataclass
@@ -74,17 +81,27 @@ class DropiCreated:
 class DropiClient(Protocol):
     configured: bool
 
-    async def get_orders(self, dropi_ids: list[str]) -> list[DropiOrder]: ...
+    async def get_orders(self, dropi_ids: list[str]) -> list[DropiOrder]:
+        """Current Dropi status of each id; ids Dropi does not return are left out."""
+        ...
 
-    async def wallet_balance(self) -> int | None: ...
+    async def wallet_balance(self) -> int | None:
+        """Wallet balance in COP, or None when the client cannot know it (the MCP cannot)."""
+        ...
 
     async def quote_shipping(
         self, city: str, department: str, products: list[dict]
-    ) -> list[CarrierQuote]: ...
+    ) -> list[CarrierQuote]:
+        """Carrier quotes; [] means no carrier covers the city. Raises DropiError on failure."""
+        ...
 
-    async def fingerprint(self, phone: str) -> Fingerprint | None: ...
+    async def fingerprint(self, phone: str) -> Fingerprint | None:
+        """Buyer history for rule R3; None means "no history". Raises DropiError on failure."""
+        ...
 
-    async def create_order(self, request: DropiOrderRequest) -> DropiCreated: ...
+    async def create_order(self, request: DropiOrderRequest) -> DropiCreated:
+        """Create the order in Dropi. Callers must look with `find_orders` first."""
+        ...
 
     async def find_orders(self, phone: str, name: str = "", days: int = 10) -> list[DropiOrder]:
         """Recent Dropi orders of this customer (Shopify uploads orders to Dropi on its own)."""
@@ -92,7 +109,7 @@ class DropiClient(Protocol):
 
 
 class NullDropi:
-    """Placeholder until the Dropi API is approved."""
+    """No Dropi connected: `configured` is False, so sweeps and dispatch skip."""
 
     configured = False
 

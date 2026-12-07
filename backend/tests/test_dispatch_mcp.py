@@ -126,3 +126,45 @@ async def test_recheck_moves_on_once_dropi_confirmed(session_factory, monkeypatc
     assert not order.status_reason.startswith("Confirmar en Dropi")
     assert order.tracking_code == "G-9"
     assert dropi.created == []
+
+
+async def test_list_orders_tool_error_never_creates(session_factory, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from mcp import types
+
+    from app.config import Settings
+    from app.services import dropi_mcp
+    from app.services.dropi_mcp import DropiMcpSession, McpDropi
+    from app.services.mcp_oauth import McpOAuth
+
+    class ErrorClient:
+        calls: list[str] = []
+
+        async def call_tool(self, name, arguments):
+            self.calls.append(name)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text="Error interno de Dropi")],
+                is_error=True,
+            )
+
+    client = ErrorClient()
+
+    @asynccontextmanager
+    async def connector(url, token):
+        yield client
+
+    dropi_mcp.set_connector(connector)
+    try:
+        settings = Settings(dropi_mcp_token="static-token", public_base_url="https://x.test")
+        dropi = McpDropi(DropiMcpSession(McpOAuth(settings, session_factory), settings), settings)
+        patch_worker(monkeypatch, session_factory, dropi)
+        order_id = await make_order(session_factory, status=OrderStatus.CONFIRMED)
+        assert await worker.dispatch_confirmed({}) == 0
+    finally:
+        dropi_mcp.set_connector(None)
+    assert "create_order" not in client.calls
+    order = await load(session_factory, order_id)
+    assert order.status == OrderStatus.CONFIRMED and order.dropi_order_id is None
+    (call,) = traces(order)
+    assert call.data["tool"] == "list_orders" and call.data["ok"] is False

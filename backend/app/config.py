@@ -1,3 +1,17 @@
+"""Runtime settings: one `Settings` class read from environment variables and `.env`.
+
+Why: every secret and threshold lives in the environment, never in code.
+Sections (in field order): database and Redis, panel login, Shopify, test-order tags (R12),
+WhatsApp Cloud API and templates, agent token, quiet hours, R1/R5 zones, reminders, shipment
+sweeps, Web Push, Dropi rules R3/R4, Dropi (MCP, legacy API, product map), assistant, demo.
+Invariants:
+- Defaults are safe: an empty secret leaves that integration off (panel locked, agent endpoint 404).
+- With DEMO_MODE=true `_demo_defaults` fills only what the .env left unset: admin password
+  "demo", a random secret key, sync_auto_notices on and a 2 s reply debounce.
+On failure: unparsable JSON in the product map yields an empty map (no Dropi equivalent).
+Tests: tests/test_demo_config.py
+"""
+
 import secrets
 from functools import lru_cache
 
@@ -81,6 +95,10 @@ class Settings(BaseSettings):
     max_return_loss: int = 30000
     return_loss_factor: float = 1.0
     max_return_probability: int = 70
+    # R6: an expensive freight needs a reliable buyer. Above `high_freight` pesos, an order
+    # whose buyer delivers under `high_freight_min_delivery` % (Dropi fingerprint) waits.
+    high_freight: int = 25000
+    high_freight_min_delivery: int = 50
     # Dropi Integrations API. The key (permanent) comes from `python -m app.cli dropi-token`;
     # without it Dropi stays disabled. Test base URL until Dropi certifies the integration.
     # SOCKS proxy for every Dropi API call (fixed-IP exit through the VPS). Empty = direct.

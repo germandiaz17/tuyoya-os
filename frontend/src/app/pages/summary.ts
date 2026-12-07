@@ -1,3 +1,9 @@
+/**
+ * "Hoy" page: order counts by group, the attention queue (what needs a human decision) and the
+ * result of the last shipment sweep. Data from /api/orders/summary and /api/sweeps/last, reloaded
+ * every 15 s; "Revisar envíos" queues a sweep through POST /api/sweeps/run.
+ */
+
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';

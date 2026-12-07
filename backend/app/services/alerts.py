@@ -16,7 +16,11 @@ log = logging.getLogger(__name__)
 
 SETTING_KEY = "integration_alerts"
 ALERT_PUSH_EVERY = timedelta(hours=6)
-TITLES = {"dropi": "Dropi desconectado"}
+TITLES = {
+    "dropi": "Dropi desconectado",
+    "assistant": "El asistente de WhatsApp no está respondiendo",
+    "dropi_wallet": "La wallet de Dropi no tiene saldo para crear pedidos",
+}
 ACTION_URL = "/integraciones"
 
 

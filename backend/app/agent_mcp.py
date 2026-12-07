@@ -3,12 +3,16 @@
 Exposed at /agent/<AGENT_TOKEN>/mcp (streamable HTTP). The token in the path is the only
 credential, so it lives in .env and is pasted by Germán into the custom connector; with
 AGENT_TOKEN empty the endpoint does not exist (404).
-
 Agents can read orders, run the shared board (tasks, comments, approvals) and keep the
 product list. On the owner's explicit order in chat they can also send an approved WhatsApp
 notice to a customer (`enviar_aviso`) and confirm or cancel an order that has not shipped yet
 (`cambiar_estado_pedido`). Every one of those actions is signed with the agent's name in the
 order history. They never publish anything: the owner does that.
+Invariants:
+- 16 tools (`@mcp.tool`); their descriptions are explicit and are what the agent reads.
+- Orders are read-only for agents except the explicit actions above; shipped orders cannot
+  be touched.
+Tests: tests/test_agent_orders.py, tests/test_board.py
 """
 
 import hmac
@@ -269,7 +273,13 @@ async def cambiar_estado_pedido(
         order = await _find_order(session, pedido)
         if order is None:
             raise BoardError(f"no encontré en TuyOS el pedido {pedido}")
-        if order.status in SHIPPED_OR_CLOSED:
+        # Cancelled before Dropi ever had it: the owner can bring it back (same rule as the panel).
+        reopening = (
+            action == "confirmar"
+            and order.status == OrderStatus.CANCELLED
+            and not order.dropi_order_id
+        )
+        if order.status in SHIPPED_OR_CLOSED and not reopening:
             duplicate = None
             if action == "cancelar" and order.status not in EDIT_CLOSED:
                 duplicate = await is_duplicate_link(session, order)

@@ -1,4 +1,8 @@
-// Service worker: shows push notifications and opens the panel when tapped.
+/**
+ * Service worker: only Web Push. It shows the notification the backend sends (title, body, url)
+ * and, on tap, focuses an open panel tab or opens the url. It has no fetch handler and caches
+ * nothing, so the app is installable but does not work offline.
+ */
 self.addEventListener('push', (event) => {
   let data = { title: 'TuyoYa OS', body: '', url: '/resumen' };
   try { data = { ...data, ...event.data.json() }; } catch (e) { /* keep defaults */ }

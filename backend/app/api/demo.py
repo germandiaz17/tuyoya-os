@@ -74,6 +74,7 @@ LABELS = {
 
 
 class DemoInfoOut(BaseModel):
+    """Demo mode flags the login page reads before authenticating."""
     demo: Literal[True] = True
     password_hint: str | None
     dropi_mode: Literal["demo", "hybrid"]
@@ -83,26 +84,31 @@ class DemoInfoOut(BaseModel):
 
 
 class NewOrderIn(BaseModel):
+    """Scenario and product for a simulated store order."""
     scenario: Literal["normal", "riesgoso", "faltan_datos", "shopify_sube"] = "normal"
     product: Literal["candela", "bloom", "olla"] = "candela"
 
 
 class InboundIn(BaseModel):
+    """Simulated customer message, addressed by order or by demo phone."""
     text: str = Field(min_length=1, max_length=500)
     order_id: int | None = None
     phone: str | None = None
 
 
 class DropiAdvanceIn(BaseModel):
+    """Target Dropi status (default: the next one) and optional novelty."""
     status: str | None = None
     novelty: str = Field(default="", max_length=120)
 
 
 class RunIn(BaseModel):
+    """Which background job to run inline."""
     job: Literal["dispatch", "sync", "sweep"]
 
 
 class DemoCall(BaseModel):
+    """One Dropi MCP call recorded by the simulator."""
     seq: int
     at: str
     tool: str
@@ -114,6 +120,7 @@ class DemoCall(BaseModel):
 
 
 class DemoMessageOut(BaseModel):
+    """WhatsApp message exchanged with a demo phone."""
     model_config = ConfigDict(from_attributes=True)
     id: int
     direction: Literal["inbound", "outbound"]
@@ -124,6 +131,7 @@ class DemoMessageOut(BaseModel):
 
 
 class DemoDropiOrderOut(BaseModel):
+    """Order as the simulated Dropi holds it."""
     dropi_id: str
     status: str
     customer_name: str
@@ -139,12 +147,14 @@ class DemoDropiOrderOut(BaseModel):
 
 
 class DemoPhoneOut(BaseModel):
+    """Demo phone and its customer-history profile."""
     phone: str
     name: str
     profile: Literal["segura", "riesgosa", "sin_huella"]
 
 
 class DemoStepOut(BaseModel):
+    """What one demo step changed: events, messages and Dropi calls."""
     ok: bool = True
     message: str
     order: OrderOut | None = None
@@ -155,6 +165,7 @@ class DemoStepOut(BaseModel):
 
 
 class DemoStateOut(BaseModel):
+    """Snapshot of the demo: orders, simulated Dropi and recent calls."""
     orders: list[OrderOut]
     dropi: list[DemoDropiOrderOut]
     phones: list[DemoPhoneOut]
@@ -275,8 +286,19 @@ class _Capture:
 # --- routes --------------------------------------------------------------------------------
 
 
-@router.get("/info", response_model=DemoInfoOut)
+@router.get(
+    "/info",
+    response_model=DemoInfoOut,
+    summary="Get demo mode info",
+    responses={
+        404: {"description": "DEMO_MODE is off: the demo API does not exist"},
+    },
+)
 async def info(settings: Settings = Depends(get_settings)) -> DemoInfoOut:
+    """Password hint, Dropi mode and whether Claude is configured; the login page reads it.
+
+    Public. Answers 404 outside DEMO_MODE.
+    """
     return DemoInfoOut(
         password_hint=settings.demo_password_hint,
         dropi_mode=_dropi_mode(),  # type: ignore[arg-type]
@@ -284,8 +306,18 @@ async def info(settings: Settings = Depends(get_settings)) -> DemoInfoOut:
     )
 
 
-@router.get("/state", response_model=DemoStateOut, dependencies=AUTH)
+@router.get(
+    "/state",
+    response_model=DemoStateOut,
+    dependencies=AUTH,
+    summary="Get demo state",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "DEMO_MODE is off: the demo API does not exist"},
+    },
+)
 async def state(session: AsyncSession = Depends(get_session)) -> DemoStateOut:
+    """Demo orders, simulated Dropi orders, demo phones and the latest simulated Dropi calls."""
     await settle_messages(session)  # delivered ticks show up without a click
     await session.commit()
     orders = (
@@ -343,13 +375,28 @@ async def state(session: AsyncSession = Depends(get_session)) -> DemoStateOut:
     )
 
 
-@router.post("/orders", response_model=DemoStepOut, status_code=201, dependencies=AUTH)
+@router.post(
+    "/orders",
+    response_model=DemoStepOut,
+    status_code=201,
+    dependencies=AUTH,
+    summary="Create a demo store order",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "DEMO_MODE is off: the demo API does not exist"},
+        422: {"description": "Unknown scenario or product"},
+    },
+)
 async def new_order(
     body: NewOrderIn,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
     queue: JobQueue = Depends(get_queue),
 ) -> DemoStepOut:
+    """Run the production intake for a scenario (normal, riesgoso, faltan_datos, shopify_sube).
+
+    Returns what changed: events, WhatsApp messages and Dropi MCP calls.
+    """
     capture = await _Capture.begin(session)
     jobs = InlineJobs(queue)
     with _errors():
@@ -362,13 +409,28 @@ async def new_order(
     )
 
 
-@router.post("/inbound", response_model=DemoStepOut, dependencies=AUTH)
+@router.post(
+    "/inbound",
+    response_model=DemoStepOut,
+    dependencies=AUTH,
+    summary="Simulate a customer message",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "DEMO_MODE is off: the demo API does not exist"},
+        409: {"description": "Not a demo phone, or the order is real"},
+        422: {"description": "Order or phone missing"},
+    },
+)
 async def inbound(
     body: InboundIn,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
     queue: JobQueue = Depends(get_queue),
 ) -> DemoStepOut:
+    """Deliver a message from a demo phone (3000000xxx) through the real inbound handler.
+
+    Queued jobs run inline; returns what changed.
+    """
     if body.order_id is None and not (body.phone or "").strip():
         raise HTTPException(status_code=422, detail="indica el pedido o el teléfono")
     if body.order_id is not None:
@@ -395,13 +457,28 @@ async def inbound(
     return await capture.finish(session, message, jobs, order_id)
 
 
-@router.post("/orders/{order_id}/dropi", response_model=DemoStepOut, dependencies=AUTH)
+@router.post(
+    "/orders/{order_id}/dropi",
+    response_model=DemoStepOut,
+    dependencies=AUTH,
+    summary="Advance a demo order in Dropi",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "DEMO_MODE is off, or the order does not exist"},
+        409: {"description": "Real order, not yet in Dropi, or no next status"},
+        422: {"description": "Unknown Dropi status"},
+    },
+)
 async def dropi_advance(
     order_id: int,
     body: DropiAdvanceIn,
     session: AsyncSession = Depends(get_session),
     queue: JobQueue = Depends(get_queue),
 ) -> DemoStepOut:
+    """Move the simulated Dropi order to the next (or the given) status and apply the sync.
+
+    Returns what changed.
+    """
     await _demo_order(session, order_id)
     capture = await _Capture.begin(session)
     jobs = InlineJobs(queue)
@@ -413,12 +490,23 @@ async def dropi_advance(
     return await capture.finish(session, f"Dropi: {applied} → {label}", jobs, order_id)
 
 
-@router.post("/run", response_model=DemoStepOut, dependencies=AUTH)
+@router.post(
+    "/run",
+    response_model=DemoStepOut,
+    dependencies=AUTH,
+    summary="Run a demo job",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "DEMO_MODE is off: the demo API does not exist"},
+        422: {"description": "Unknown job"},
+    },
+)
 async def run(
     body: RunIn,
     session: AsyncSession = Depends(get_session),
     queue: JobQueue = Depends(get_queue),
 ) -> DemoStepOut:
+    """Run dispatch, sync or sweep inline and return every event that moved."""
     capture = await _Capture.begin(session)
     jobs = InlineJobs(queue)
     with _errors():
@@ -426,10 +514,23 @@ async def run(
     return await capture.finish(session, message, jobs, None)
 
 
-@router.post("/reset", dependencies=AUTH)
+@router.post(
+    "/reset",
+    dependencies=AUTH,
+    summary="Reset demo data",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "DEMO_MODE is off: the demo API does not exist"},
+        409: {"description": "Real orders present: nothing is deleted"},
+    },
+)
 async def reset(
     session: AsyncSession = Depends(get_session), queue: JobQueue = Depends(get_queue)
 ) -> dict[str, Any]:
+    """Delete the demo data and reseed the sample orders.
+
+    Refuses when real orders exist in the database.
+    """
     with _errors():
         await reset_demo(session)
     result = await seed(queue)

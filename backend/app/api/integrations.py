@@ -42,10 +42,19 @@ def _entry(key: str, name: str, kind: str, connected: bool, **extra: Any) -> dic
     return entry
 
 
-@router.get("", dependencies=[Depends(require_auth)])
+@router.get(
+    "",
+    dependencies=[Depends(require_auth)],
+    summary="List integrations",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
 async def list_integrations(
     oauth: McpOAuth = Depends(get_oauth), settings: Settings = Depends(get_settings)
 ) -> list[dict[str, Any]]:
+    """Connection state of Dropi, WhatsApp, Shopify and Claude.
+
+    In demo mode it also flags which ones are simulated.
+    """
     status = await oauth.status()
     if status["connected"]:
         mode = "oauth"
@@ -101,7 +110,12 @@ async def list_integrations(
     return entries
 
 
-@router.get("/alerts", dependencies=[Depends(require_auth)])
+@router.get(
+    "/alerts",
+    dependencies=[Depends(require_auth)],
+    summary="List integration alerts",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
 async def integration_alerts(
     session: AsyncSession = Depends(get_session), settings: Settings = Depends(get_settings)
 ) -> list[dict[str, Any]]:
@@ -147,15 +161,30 @@ def _demo_entries(entries: list[dict[str, Any]]) -> None:
     by_key["claude"]["simulated"] = False
 
 
-@router.post("/dropi/connect", dependencies=[Depends(require_auth)])
+@router.post(
+    "/dropi/connect",
+    dependencies=[Depends(require_auth)],
+    summary="Start the Dropi OAuth login",
+    responses={
+        400: {"description": "OAuth discovery or registration failed"},
+        401: {"description": "Missing, invalid or expired panel token"},
+    },
+)
 async def dropi_connect(oauth: McpOAuth = Depends(get_oauth)) -> dict[str, str]:
+    """Return the Dropi authorization URL (OAuth 2.1 with PKCE) for the browser to open."""
     try:
         return {"authorize_url": await oauth.start()}
     except McpOAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/dropi/callback")
+@router.get(
+    "/dropi/callback",
+    summary="Finish the Dropi OAuth login",
+    responses={
+        302: {"description": "Redirect to the integrations page"},
+    },
+)
 async def dropi_callback(
     code: str = "",
     state: str = "",
@@ -164,6 +193,10 @@ async def dropi_callback(
     oauth: McpOAuth = Depends(get_oauth),
     settings: Settings = Depends(get_settings),
 ) -> RedirectResponse:
+    """Public: Dropi's authorization server redirects the browser here.
+
+    Redirects to /integraciones with dropi=ok, or dropi=error and a reason.
+    """
     base = f"{settings.public_url}/integraciones"
     if error:
         reason = error_description or error
@@ -176,18 +209,33 @@ async def dropi_callback(
     return RedirectResponse(f"{base}?dropi=error&reason={quote(reason[:300])}", status_code=302)
 
 
-@router.post("/dropi/disconnect", dependencies=[Depends(require_auth)])
+@router.post(
+    "/dropi/disconnect",
+    dependencies=[Depends(require_auth)],
+    summary="Disconnect Dropi",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
 async def dropi_disconnect(oauth: McpOAuth = Depends(get_oauth)) -> dict[str, bool]:
+    """Disconnect the stored Dropi OAuth login."""
     await oauth.disconnect()
     return {"ok": True}
 
 
-@router.post("/dropi/test", dependencies=[Depends(require_auth)])
+@router.post(
+    "/dropi/test",
+    dependencies=[Depends(require_auth)],
+    summary="Test the Dropi connection",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
 async def dropi_test(
     oauth: McpOAuth = Depends(get_oauth),
     settings: Settings = Depends(get_settings),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    """List the MCP tools to prove the session works; store their names and clear the alert.
+
+    In demo mode without a real session it answers from the simulated tool list.
+    """
     if settings.demo_mode:
         from app.services.demo_dropi import DEMO_TOOLS
         from app.services.dropi import active_dropi_mcp

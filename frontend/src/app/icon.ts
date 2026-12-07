@@ -1,3 +1,5 @@
+/** Inline SVG icon set (`<app-icon name="...">`); no icon font or external requests. */
+
 import { Component, input } from '@angular/core';
 
 @Component({

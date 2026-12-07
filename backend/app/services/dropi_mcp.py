@@ -1,14 +1,18 @@
-"""Dropi's official MCP server (https://mcp.dropi.co/mcp) as TuyOS's way to talk to Dropi.
+"""Dropi's official MCP server (https://mcp.dropi.co/mcp): the client TuyOS uses in production.
 
+Why: the MCP is Dropi's supported interface; `McpDropi` adapts its tools to `DropiClient`.
 CONTRACT (other modules code against exactly this; keep the names and signatures):
-
 - `McpToolResult`: what one tool call returned.
 - `DropiMcpSession`: `configured`, `call_tool(name, arguments)`, `list_tools()`.
 - `get_dropi_mcp()`: the process-wide session.
-
-Auth: the OAuth login stored by `app.services.mcp_oauth` (preferred) or the static
-DROPI_MCP_TOKEN. One streamable-HTTP connection per call; `open()` shares one connection
-between several calls.
+Invariants:
+- Auth is the OAuth login of `app.services.mcp_oauth` or the static DROPI_MCP_TOKEN.
+- A JSON-RPC error from Dropi is kind "rejected" (never retried); transport errors are
+  "network"/"timeout"; a dead session is "auth" and raises the "dropi" panel alert.
+- `McpDropi` maps these to DropiRejected / DropiUnavailable / DropiAuthError.
+- A tool error (is_error) from list_orders is never read as "no orders" (see find_orders).
+On failure: typed DropiError subclasses; `safe_error` hides phones, emails and tokens.
+Tests: tests/test_dropi_mcp.py, tests/test_mcp_errors.py, tests/test_dispatch_mcp.py
 """
 
 import asyncio
@@ -26,8 +30,10 @@ from app.services import alerts
 from app.services.dropi_errors import (
     DropiAuthError,
     DropiError,
+    DropiNoFunds,
     DropiRejected,
     DropiUnavailable,
+    no_funds_minimum,
     safe_error,
 )
 from app.services.mcp_oauth import McpOAuth, McpOAuthError
@@ -195,8 +201,11 @@ def _parse_block(lines: list[str], i: int, indent: int) -> tuple[dict[str, Any],
 
 
 def parse_toon(text: str) -> dict[str, Any]:
-    """Parse the text format Dropi's MCP returns (`key: value`, 2-space nesting, and tables
-    `name[N]{col,col}:` followed by N indented CSV rows) into dicts and lists of dicts."""
+    """Parse Dropi's TOON text into dicts and lists of dicts.
+
+    Handles `key: value`, 2-space nesting and tables `name[N]{col,col}:` followed by N indented CSV
+    rows. Plain JSON text is accepted too. Never raises on "no data" texts: returns {}.
+    """
     stripped = (text or "").strip()
     if stripped.startswith(("{", "[")):  # some servers return plain JSON
         try:
@@ -266,6 +275,10 @@ def _rpc_error(exc: BaseException) -> Any | None:
 
 
 def _rejection(exc: BaseException) -> DropiMcpError | None:
+    """Return a "rejected" DropiMcpError if a JSON-RPC error is inside `exc`, else None.
+
+    Dropi answered with an error, so asking again will not change it (no retry).
+    """
     for item in _walk(exc):
         error = _rpc_error(item)
         if error is None:
@@ -378,6 +391,10 @@ class DropiMcpSession:
             yield OpenConnection(client)
 
     async def _run(self, action: Callable[[OpenConnection], Any]) -> Any:
+        """Run `action` on a connection; raise the dead-session alert on "auth" errors.
+
+        Clears the alert once a later call succeeds, so the panel shows it only while it is true.
+        """
         global _auth_alert_raised
         try:
             result = await self._run_once(action)
@@ -404,6 +421,11 @@ class DropiMcpSession:
             log.exception("could not raise the dropi alert")
 
     async def _run_once(self, action: Callable[[OpenConnection], Any]) -> Any:
+        """Connect and run `action` with a 30 s timeout; on 401 refresh the login and retry once.
+
+        Raises: DropiMcpError with kind "auth" (401 after refresh), "timeout", "rejected" (JSON-RPC
+        error from Dropi) or "network".
+        """
         for attempt in (1, 2):
             try:
                 async with asyncio.timeout(CALL_TIMEOUT):
@@ -449,6 +471,7 @@ _session: DropiMcpSession | None = None
 
 
 def get_dropi_mcp() -> DropiMcpSession:
+    """The process-wide MCP session (created on first use)."""
     global _session
     if _session is None:
         _session = DropiMcpSession()
@@ -540,6 +563,10 @@ class McpDropi:
     # --- orders ---------------------------------------------------------------------------
 
     async def get_orders(self, dropi_ids: list[str]):
+        """Status of each Dropi order id via get_order; unknown or failed ids are skipped.
+
+        Carrier comes from get_order, or from list_orders when the order has a guide but no carrier.
+        """
         from app.services.dropi import DropiOrder
         found: list[DropiOrder] = []
         for dropi_id in dropi_ids:
@@ -589,9 +616,18 @@ class McpDropi:
         return None
 
     async def wallet_balance(self) -> int | None:
+        """Always None: the Dropi MCP has no wallet tool."""
         return None  # the MCP has no wallet tool
 
     async def find_orders(self, phone: str, name: str = "", days: int = 10):
+        """Recent Dropi orders of this customer: list_orders by phone, then by name.
+
+        Used before every create_order so a Shopify-uploaded order is linked, not duplicated.
+        Rows are filtered by exact phone when one is given.
+        Returns: the matching orders, or [] only when Dropi answered and nothing matched.
+        Raises: DropiRejected if a term got a tool error and no term returned orders: "could not
+        look" is not "nothing there", so dispatch must not create.
+        """
         from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo
 
@@ -605,9 +641,11 @@ class McpDropi:
         }
         national = _digits(phone)
         terms = [t for t in (national, name.strip()) if t]
+        failed: McpToolResult | None = None
         for term in terms:
             result = await self._call("list_orders", {"text_to_search": term, **window})
             if result.is_error:
+                failed = failed or result
                 continue
             rows = _rows(result.data)
             if national:
@@ -623,9 +661,19 @@ class McpDropi:
                     for r in rows
                     if r.get("order_id") is not None
                 ]
+        if failed is not None:
+            # A tool error is not "nothing found": raising keeps dispatch from creating a duplicate.
+            detail = _error_detail(failed)
+            raise DropiRejected(f"list_orders: {detail[:120]}", detail=detail)
         return []
 
     async def create_order(self, request):
+        """Create the Dropi order; city and department go in Dropi's own spelling (E3.7).
+
+        The canonical names come from search_cities and list_departments; if that lookup fails the
+        upper-cased customer text is sent.
+        Raises: DropiRejected when Dropi refuses the order.
+        """
         from app.services.dropi import DropiCreated
         city, state = request.city.upper(), request.department.upper()
         try:  # E3.7: send Dropi's own spelling of the city and department
@@ -651,24 +699,43 @@ class McpDropi:
         }
         if request.carrier_id:
             args["distribution_company_id"] = request.carrier_id
-        result = await self._call("create_order", args)
+        try:
+            result = await self._call("create_order", args)
+        except DropiRejected as exc:
+            funds, minimum = no_funds_minimum(exc.detail or str(exc))
+            if funds:
+                raise DropiNoFunds(f"Dropi sin saldo en la wallet: {exc}",
+                                   detail=exc.detail, minimum=minimum) from exc
+            raise
         data = result.data if isinstance(result.data, dict) else {}
         if result.is_error or not data.get("order_id"):
             detail = _error_detail(result)
+            funds, minimum = no_funds_minimum(detail)
+            if funds:
+                raise DropiNoFunds(f"Dropi sin saldo en la wallet: {detail[:120]}",
+                                   detail=detail, minimum=minimum)
             raise DropiRejected(f"Dropi no creó el pedido: {detail[:120]}", detail=detail)
         return DropiCreated(dropi_id=str(data["order_id"]), status=str(data.get("status") or ""))
 
     # --- risk -----------------------------------------------------------------------------
 
     async def fingerprint(self, phone: str):
+        """Dropi's buyer profile for rule R3.
+
+        Returns: None when Dropi has no history for the phone ("no data" is not "bad buyer").
+        Raises: DropiError when the call fails, so risk.assess can warn that R3 was not verified.
+        """
         from app.services.dropi import Fingerprint
         try:
             result = await self._call("get_customer_fingerprint_profile", {"phone": _digits(phone)})
         except DropiError as exc:
             log.warning("dropi mcp fingerprint: %s", exc)
-            return None
+            raise
         data = result.data
-        if result.is_error or not isinstance(data, dict):
+        if result.is_error:
+            detail = _error_detail(result)
+            raise DropiRejected(f"get_customer_fingerprint_profile: {detail[:120]}", detail=detail)
+        if not isinstance(data, dict):
             return None
         delivery, returns = (
             _num(data.get("delivery_probability")),
@@ -687,6 +754,10 @@ class McpDropi:
     async def _resolve_city(
         self, city: str, department: str, result: McpToolResult | None = None
     ) -> dict[str, Any] | None:
+        """Pick Dropi's city for `city`: exact name first, then the one in `department`.
+
+        Returns: the city row, or None when search_cities found nothing.
+        """
         if result is None:
             result = await self._call("search_cities", {"name": city})
         cities = _rows(result.data)
@@ -731,6 +802,11 @@ class McpDropi:
         return ids
 
     async def quote_shipping(self, city: str, department: str, products: list[dict]):
+        """Carrier quotes for a destination (freight plus insurance), cash on delivery.
+
+        Returns: [] when no carrier covers the city or none returned a price.
+        Raises: DropiRejected when Dropi answers with an error: a failed quote is not "no coverage".
+        """
         from app.services.dropi import CarrierQuote
 
         found = await self._call("search_cities", {"name": city})

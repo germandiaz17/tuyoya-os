@@ -1,3 +1,10 @@
+/**
+ * Integrations page: status of Dropi, WhatsApp, Shopify and Claude from /api/integrations.
+ * Dropi connects through OAuth: connect() redirects to the authorization URL, the backend
+ * callback returns here with ?dropi=ok|error, and test() lists the MCP tools to prove the
+ * session works. In demo mode the simulated integrations are labelled as such.
+ */
+
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Api, Integration, McpTestResult } from '../api';
@@ -171,6 +178,7 @@ export class Integrations implements OnInit {
     });
   }
 
+  /** Starts the Dropi OAuth login: the backend returns the authorization URL and the browser leaves. */
   connect() {
     this.busy.set('connect');
     this.api.connectDropi().subscribe({
@@ -179,6 +187,7 @@ export class Integrations implements OnInit {
     });
   }
 
+  /** Lists the Dropi MCP tools to prove the session works. */
   test() {
     this.busy.set('test');
     this.flash.set(null);

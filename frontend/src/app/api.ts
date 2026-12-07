@@ -1,3 +1,13 @@
+/**
+ * HTTP layer of the panel: one typed method per backend route, the bearer-token interceptor and
+ * the TypeScript shapes of the API.
+ *
+ * Contract with the backend: the interfaces mirror the Pydantic schemas in backend/app/api/*.py
+ * (see docs/openapi.json). Keep both sides in step; the panel has no generated client.
+ * Every request carries the token from localStorage; any 401 outside /auth/login logs out.
+ * Demo (/api/demo/*) answers 404 in production, so `demo` stays null and the demo UI hides.
+ */
+
 import { HttpClient, HttpInterceptorFn } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
@@ -84,6 +94,7 @@ export type DemoScenario = 'normal' | 'riesgoso' | 'faltan_datos' | 'shopify_sub
 export type DemoProduct = 'candela' | 'bloom' | 'olla';
 export type DemoJob = 'dispatch' | 'sync' | 'sweep';
 
+/** localStorage key of the bearer token. */
 const KEY = 'tuyoya_token';
 
 @Injectable({ providedIn: 'root' })
@@ -109,12 +120,14 @@ export class Api {
     );
   }
 
+  /** Asks /api/demo/info; a 404 (production) or any error leaves `demo` null and hides the demo UI. */
   loadDemo() {
     this.http.get<DemoInfo>('/api/demo/info').subscribe({
       next: (d) => this.demo.set(d && d.demo ? d : null),
       error: () => this.demo.set(null),
     });
   }
+  /** Refreshes `alerts` from /api/integrations/alerts; an error is treated as no alerts. */
   loadAlerts() {
     this.http.get<IntegrationAlert[]>('/api/integrations/alerts').subscribe({
       next: (a) => this.alerts.set(Array.isArray(a) ? a : []),
@@ -179,6 +192,10 @@ export class Api {
   }
 }
 
+/**
+ * Adds `Authorization: Bearer <token>` to every request and logs out on a 401 (except the login
+ * call itself, where 401 means a wrong password).
+ */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const api = inject(Api);
   const token = api.token;

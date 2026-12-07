@@ -1,4 +1,12 @@
-"""Create the Dropi order for a confirmed order."""
+"""Build the Dropi order request for a confirmed order.
+
+Why: keeps the mapping Shopify order -> Dropi payload in one pure function.
+Invariants:
+- Returns a reason string instead of a request when the order cannot be built (product
+  without Dropi equivalent, missing surname); the worker turns it into an exception.
+- Creating the order is done by worker.dispatch_confirmed, never here.
+Tests: tests/test_risk_dispatch.py, tests/test_dispatch_mcp.py
+"""
 
 from app.config import Settings
 from app.models import Order

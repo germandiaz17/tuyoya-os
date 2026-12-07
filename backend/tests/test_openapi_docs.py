@@ -20,8 +20,8 @@ DOCS_JSON = Path(__file__).parents[2] / "docs" / "openapi.json"
 
 
 def test_every_operation_is_counted():
-    assert len(OPERATIONS) == 42
-    assert len(SCHEMA["paths"]) == 37
+    assert len(OPERATIONS) == 45
+    assert len(SCHEMA["paths"]) == 40
 
 
 @pytest.mark.parametrize(("method", "path", "op"), OPERATIONS, ids=IDS)

@@ -7,7 +7,7 @@
 
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import { Api, Integration, McpTestResult } from '../api';
+import { Api, Integration, IntegrationHealth, McpTestResult } from '../api';
 import { Icon } from '../icon';
 import { Theme } from '../theme';
 import { fullDate } from '../ui';
@@ -17,6 +17,9 @@ const HINT: Record<string, string> = {
   shopify: 'Se configura en el archivo .env del servidor (tienda y secreto del webhook).',
   claude: 'Se configura en el archivo .env del servidor (ANTHROPIC_API_KEY). Activa al asistente que responde a los clientes.',
 };
+/** Backend integration key -> health key (the chat assistant is `claude` in the list, `anthropic` in health). */
+const HEALTH_KEY: Record<string, string> = { claude: 'anthropic' };
+const DOT: Record<string, string> = { ok: 't-green', warn: 't-amber', down: 't-red' };
 const ROLE: Record<string, string> = {
   whatsapp: 'Mensajes y avisos a tus clientes',
   shopify: 'Pedidos nuevos de la tienda',
@@ -35,6 +38,9 @@ const ROLE: Record<string, string> = {
     .hd { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .hd h2 { font-size: 15px; }
     .hd .state { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+    .hdetail { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+    .hdetail.t-red { color: var(--red); }
+    .hdetail.t-amber { color: var(--amber); }
     .badge { font: 600 10.5px 'Geist Mono', monospace; letter-spacing: .05em; padding: 1px 6px; border-radius: 4px; background: var(--blue-bg); color: var(--blue); }
     .kv b { overflow-wrap: anywhere; }
     .acts { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -78,13 +84,14 @@ const ROLE: Record<string, string> = {
         @if (dropi(); as d) {
           <section class="card dropi" [class]="d.connected ? 't-green' : 't-gray'" aria-label="Dropi">
             <div class="hd">
-              <span class="dot" [class]="d.connected ? 't-green' : 't-gray'"></span>
+              <span class="dot" [class]="dot(d)"></span>
               <h2>{{ d.name }}</h2>
               <span class="badge">MCP</span>
               <span class="state sub">{{ d.connected ? 'Conectado' : 'Sin conectar' }}</span>
               @if (d.simulated) { <span class="pill t-amber">Simulado</span> }
             </div>
             @if (d.simulated && d.detail) { <span class="sub">{{ d.detail }}</span> }
+            @if (health(d); as h) { <span class="hdetail" [class]="DOT[h.status]">{{ h.detail }}</span> }
             <div class="kv">
               <div class="wide"><span>Servidor</span><b class="mono">{{ d.url || 'https://mcp.dropi.co/mcp' }}</b></div>
               <div><span>Acceso</span><b>{{ d.mode === 'oauth' ? 'Inicio de sesión' : d.mode === 'token' ? 'Token' : d.mode === 'demo' ? 'Demo (simulado)' : '—' }}</b></div>
@@ -128,11 +135,12 @@ const ROLE: Record<string, string> = {
           @for (i of others(); track i.key) {
             <section class="card mini" [attr.aria-label]="i.name">
               <div class="hd">
-                <span class="dot" [class]="i.connected ? 't-green' : 't-gray'"></span>
+                <span class="dot" [class]="dot(i)"></span>
                 <h2>{{ i.name }}</h2>
                 @if (i.simulated) { <span class="pill t-amber" style="margin-left:auto">Simulado</span> }
                 <span class="state sub xs" [style.margin-left]="i.simulated ? '0' : 'auto'">{{ i.connected ? 'Conectado' : 'Sin conectar' }}</span>
               </div>
+              @if (health(i); as h) { <span class="hdetail" [class]="DOT[h.status]">{{ h.detail }}</span> }
               <span class="sub">{{ i.detail || role[i.key] }}</span>
               @if (i.last_error) { <p class="note bad">{{ i.last_error }}</p> }
               <p class="hint">{{ hint[i.key] || 'Se configura en el archivo .env del servidor.' }}</p>
@@ -151,8 +159,10 @@ export class Integrations implements OnInit {
   protected fullDate = fullDate;
   protected hint = HINT;
   protected role = ROLE;
+  protected DOT = DOT;
 
   items = signal<Integration[]>([]);
+  healthItems = signal<IntegrationHealth[]>([]);
   loaded = signal(false);
   loadError = signal(false);
   busy = signal<'' | 'connect' | 'test' | 'disconnect'>('');
@@ -170,8 +180,21 @@ export class Integrations implements OnInit {
     this.load();
   }
 
+  /** Health of an integration (green / yellow / red), if the backend reported it. */
+  protected health(i: Integration): IntegrationHealth | null {
+    const key = HEALTH_KEY[i.key] ?? i.key;
+    return this.healthItems().find((h) => h.key === key) ?? null;
+  }
+
+  /** Dot colour: health when known, else connected / not connected. */
+  protected dot(i: Integration): string {
+    const h = this.health(i);
+    return h ? DOT[h.status] : i.connected ? 't-green' : 't-gray';
+  }
+
   load() {
     this.loadError.set(false);
+    this.api.integrationsHealth().subscribe({ next: (h) => this.healthItems.set(h), error: () => this.healthItems.set([]) });
     this.api.integrations().subscribe({
       next: (i) => { this.items.set(i); this.loaded.set(true); },
       error: () => { this.loaded.set(true); this.loadError.set(true); },

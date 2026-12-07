@@ -41,7 +41,7 @@ Crons del worker (`WorkerSettings.cron_jobs`):
 | `sweep_shipments` | 08:00 y 19:30 (hora de Bogotá) | Barrido de envíos detenidos y pedidos sin guía; avisa del saldo cuando el cliente de Dropi lo permite (con el MCP no hay herramienta de saldo). |
 | `push_attention` | cada minuto | Notificación Web Push de lo que requiere decisión del dueño. |
 
-`WorkerSettings` (`backend/app/worker.py:WorkerSettings`) registra <!-- metric:worker_jobs -->13<!-- /metric --> funciones y <!-- metric:cron_entries -->6<!-- /metric --> entradas de cron: son cuatro trabajos distintos, porque `sweep_shipments` aparece dos veces (mañana y tarde).
+`WorkerSettings` (`backend/app/worker.py:WorkerSettings`) registra <!-- metric:worker_jobs -->16<!-- /metric --> funciones y <!-- metric:cron_entries -->9<!-- /metric --> entradas de cron: son cuatro trabajos distintos, porque `sweep_shipments` aparece dos veces (mañana y tarde).
 
 ## 2. Ciclo de estados del pedido
 

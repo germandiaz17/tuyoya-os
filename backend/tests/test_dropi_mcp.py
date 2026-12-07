@@ -405,22 +405,49 @@ async def test_create_order(dropi):
     created = await api.create_order(order_request(carrier_id=3))
     assert (created.dropi_id, created.status) == ("88000003", "PENDIENTE")
     sent = client.calls[-1][1]  # search_cities fails in this fake: the old upper-casing remains
-    assert sent["state"] == "CUNDINAMARCA" and sent["city"] == "FUSAGASUGÁ"
+    assert sent["state"] == "CUNDINAMARCA" and sent["city"] == "FUSAGASUGA"
     assert sent["dir"] == "Calle 10 # 20-30" and sent["rate_type"] == "CON RECAUDO"
     assert sent["products"] == [{"id": 2106565, "price": 99900, "quantity": 1}]
-    assert sent["shop_order_number"] == "#1001"
+    assert sent["surname"] == "Perez"  # plain ASCII: Dropi's core rejected accents
+    assert "shop_order_number" not in sent  # it made Dropi reject orders the web accepted
     assert sent["distribution_company_id"] == 3
-    assert sent["notes"] == "Pedido Shopify #1001 · TuyOS"
+    assert sent["notes"] == "Pedido Shopify 1001 - TuyOS"
 
 
 async def test_create_order_rejection_is_not_retried_with_another_carrier(dropi):
     """The carrier is the owner's rule (cheapest, or the office's): Dropi never picks it."""
     api, client = dropi
     client.replies["create_order"] = "Error: core rejected the request"
-    with pytest.raises(DropiError):
+    with pytest.raises(DropiError) as info:
         await api.create_order(order_request(carrier_id=5))
     sent = [c[1] for c in client.calls if c[0] == "create_order"]
-    assert len(sent) == 1 and sent[0]["distribution_company_id"] == 5
+    assert len(sent) == 2 and all(s["distribution_company_id"] == 5 for s in sent)
+    assert "core rejected" in str(info.value)
+
+
+async def test_create_order_retries_a_rejection_with_the_basic_payload(dropi):
+    """#1146: "core rejected" on the full payload; the second attempt goes through."""
+    api, client = dropi
+    replies = iter(["Error: core rejected the request", CREATED])
+    client.replies["create_order"] = lambda args: next(replies)
+    created = await api.create_order(order_request(
+        name="Julián", surname="Martínez Toro", address="Manz 1 casa 1 urbanización San Fernando",
+        products=[{"id": 2293984, "price": 89900, "quantity": 1, "variation_id": 2413856}],
+        shop_order_number="#1146", carrier_id=2))
+    assert created.dropi_id == "88000003"
+    first, second = [c[1] for c in client.calls if c[0] == "create_order"]
+    assert first["name"] == "Julian" and first["surname"] == "Martinez Toro"
+    assert first["dir"] == "Manz 1 casa 1 urbanizacion San Fernando"
+    assert first["products"] == [
+        {"id": 2293984, "price": 89900, "quantity": 1, "variation_id": 2413856}]
+    assert "notes" not in second and second["distribution_company_id"] == 2
+    assert second["products"] == first["products"]
+
+
+def test_plain_text_and_basic_address():
+    assert dropi_mcp._plain_text("  Peñalosa   N°5 ") == "Penalosa N5"
+    raw = dropi_mcp._plain_text("Cra 9 N°10A-97 (casa) apto: 2")
+    assert dropi_mcp._address_basic(raw) == "Cra 9 N10A-97 casa apto 2"
 
 
 async def test_create_order_failure(dropi):
@@ -451,7 +478,7 @@ async def test_create_order_falls_back_to_upper_when_city_lookup_fails(dropi):
     client.replies["create_order"] = CREATED
     await api.create_order(order_request())
     sent = client.calls[-1][1]
-    assert sent["city"] == "FUSAGASUGÁ" and sent["state"] == "CUNDINAMARCA"
+    assert sent["city"] == "FUSAGASUGA" and sent["state"] == "CUNDINAMARCA"
 
 
 async def test_find_orders_filters_by_phone(dropi):

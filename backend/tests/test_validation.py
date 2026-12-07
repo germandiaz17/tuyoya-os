@@ -148,3 +148,48 @@ def test_glued_street_type():
     assert address_kind("Cll65#73a-03") == "street"
     assert address_is_complete("Cll65#73a-03", "Boyaca real apartamento 2 piso")
     assert address_is_complete("Cra5 12 30", "")
+
+
+# --- R5: residential complexes (address1 + address2 together) ---
+
+
+def test_gated_complex_split_across_address_lines_is_ok():
+    r = validate(
+        facts(
+            city="Ibagué",
+            address1="Arboleda campestre",
+            address2="Conjunto Payande torre 19 apto 204",
+        ),
+        BLOCKED,
+    )
+    assert r.outcome == Outcome.OK
+
+
+def test_complex_reply_in_address1_with_plural_word_is_ok():
+    r = validate(
+        facts(address1="Arboleda campestre Conjuntos Payande Torre 19 apto 204", address2=""),
+        BLOCKED,
+    )
+    assert r.outcome == Outcome.OK
+
+
+def test_complex_word_alone_needs_info():
+    r = validate(facts(address1="Conjunto", address2=""), BLOCKED)
+    assert r.outcome == Outcome.NEEDS_INFO
+    assert "dirección completa" in r.missing
+
+
+def test_complex_without_name_needs_info():
+    r = validate(facts(address1="Conjunto torre 5", address2=""), BLOCKED)
+    assert "dirección completa" in r.missing
+
+
+def test_complex_name_without_unit_number_needs_info():
+    r = validate(facts(address1="Arboleda campestre", address2=""), BLOCKED)
+    assert "dirección completa" in r.missing
+
+
+def test_conjunto_still_counts_as_neighborhood():
+    from app.services.validation import has_neighborhood
+
+    assert has_neighborhood("Arboleda campestre", "Conjunto Payande torre 19 apto 204")

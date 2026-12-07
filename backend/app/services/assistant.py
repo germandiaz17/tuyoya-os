@@ -457,12 +457,12 @@ async def _confirmar(ctx: ToolsCtx, args: dict[str, Any]) -> str:
                       {"rule": "R3" if "fingerprint_error" in risk.data else "R4",
                        "message": risk.warning, **risk.data})
         if not risk.ok:
-            add_event(order, "risk_assessed", "system", {"ok": False, **risk.data})
+            add_event(order, "risk_assessed", "system", risk.record())
             set_status(order, OrderStatus.EXCEPTION, risk.reason, "assistant")
             ctx.handoff = True
             raise ToolError("las reglas de riesgo bloquean el pedido; un asesor lo revisará")
-        if "carrier" in risk.data:
-            add_event(order, "risk_assessed", "system", {"ok": True, **risk.data})
+        if "carrier" in risk.data or risk.level != "green":
+            add_event(order, "risk_assessed", "system", risk.record())
     set_status(order, OrderStatus.CONFIRMED, "cliente confirmó por chat", "assistant")
     ctx.confirmed = True
     return "pedido confirmado; se enviará el mensaje de confirmación al cliente"

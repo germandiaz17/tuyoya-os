@@ -675,7 +675,7 @@ class McpDropi:
         Raises: DropiRejected when Dropi refuses the order.
         """
         from app.services.dropi import DropiCreated
-        city, state = request.city.upper(), request.department.upper()
+        city, state = _plain_text(request.city).upper(), _plain_text(request.department).upper()
         try:  # E3.7: send Dropi's own spelling of the city and department
             target = await self._resolve_city(request.city, request.department)
             if target and target.get("name"):
@@ -683,39 +683,80 @@ class McpDropi:
                 state = await self._department_name(target.get("department_id")) or state
         except Exception:  # noqa: BLE001
             log.warning("dropi mcp create_order: could not resolve the city", exc_info=True)
-        args: dict[str, Any] = {
-            "name": request.name,
-            "surname": request.surname,
-            "dir": request.address,
+        number = re.sub(r"\D", "", request.shop_order_number) or request.shop_order_number
+        base: dict[str, Any] = {
+            "name": _plain_text(request.name),
+            "surname": _plain_text(request.surname),
+            "dir": _plain_text(request.address),
             "state": state,
             "city": city,
             "phone": request.phone,
             "rate_type": request.rate_type,
-            "products": [
-                _order_line(p) for p in request.products
-            ],
-            "shop_order_number": request.shop_order_number,
-            "notes": f"Pedido Shopify {request.shop_order_number} · TuyOS",
+            "products": [_order_line(p) for p in request.products],
         }
         if request.carrier_id:
-            args["distribution_company_id"] = request.carrier_id
-        try:
-            result = await self._call("create_order", args)
-        except DropiRejected as exc:
-            funds, minimum = no_funds_minimum(exc.detail or str(exc))
-            if funds:
-                raise DropiNoFunds(f"Dropi sin saldo en la wallet: {exc}",
-                                   detail=exc.detail, minimum=minimum) from exc
-            raise
-        data = result.data if isinstance(result.data, dict) else {}
-        if result.is_error or not data.get("order_id"):
+            base["distribution_company_id"] = request.carrier_id
+        # Dropi's core answers "core rejected the request" with no reason. Since 7-dic it refused
+        # orders the web panel accepted; the same order went through with plain-ASCII text and
+        # without shop_order_number. First attempt: that payload with the Shopify number in the
+        # notes. Second: only the required fields (address reduced to letters, digits and
+        # basic punctuation). A rejection creates nothing, so trying again is safe. The carrier
+        # is the owner's rule and is never dropped.
+        attempts = [
+            {**base, "notes": f"Pedido Shopify {number} - TuyOS"},
+            {**base, "dir": _address_basic(_plain_text(request.address))},
+        ]
+        rejections: list[str] = []
+        for args in attempts:
+            try:
+                result = await self._call("create_order", args)
+            except DropiRejected as exc:
+                funds, minimum = no_funds_minimum(exc.detail or str(exc))
+                if funds:
+                    raise DropiNoFunds(f"Dropi sin saldo en la wallet: {exc}",
+                                       detail=exc.detail, minimum=minimum) from exc
+                rejections.append(exc.detail or str(exc))
+                continue
+            data = result.data if isinstance(result.data, dict) else {}
+            if not result.is_error and data.get("order_id"):
+                if rejections:
+                    log.warning("dropi mcp create_order: accepted on attempt %s after %s",
+                                len(rejections) + 1, rejections)
+                return DropiCreated(
+                    dropi_id=str(data["order_id"]), status=str(data.get("status") or "")
+                )
             detail = _error_detail(result)
             funds, minimum = no_funds_minimum(detail)
             if funds:
                 raise DropiNoFunds(f"Dropi sin saldo en la wallet: {detail[:120]}",
                                    detail=detail, minimum=minimum)
-            raise DropiRejected(f"Dropi no creó el pedido: {detail[:120]}", detail=detail)
-        return DropiCreated(dropi_id=str(data["order_id"]), status=str(data.get("status") or ""))
+            rejections.append(detail)
+        detail = safe_error(" | ".join(dict.fromkeys(rejections)), 500)
+        raise DropiRejected(f"Dropi no creó el pedido: {detail[:120]}", detail=detail)
+
+    async def product_costs(self, wanted: dict[int, str]) -> dict[int, float]:
+        """What Dropi charges us per unit (`sale_price` of list_products), cached for 6 hours.
+
+        One search per distinct word; the catalog search is literal, so an id the word does not
+        reach is simply missing from the result (the caller reports it, it never guesses).
+        Raises: DropiRejected when list_products answers with an error.
+        """
+        now = time.monotonic()
+        costs = _cached_costs(set(wanted), now)
+        for word in sorted({w for i, w in wanted.items() if i not in costs and w}):
+            result = await self._call("list_products", {"search": word, "page_size": 100})
+            if result.is_error:
+                detail = _error_detail(result)
+                raise DropiRejected(f"list_products: {detail[:120]}", detail=detail)
+            for row in _rows(result.data, "items"):
+                try:
+                    pid, price = int(row["id"]), _num(row.get("sale_price"))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if pid in wanted and price is not None:
+                    costs[pid] = price
+                    _COST_CACHE[pid] = (price, now)
+        return costs
 
     # --- risk -----------------------------------------------------------------------------
 
@@ -845,9 +886,22 @@ class McpDropi:
                 carrier=str(r["carrier"]),
                 cost=float(_num(r["shipping_cost"]) or 0) + (_num(r.get("insurance")) or 0),
                 carrier_id=ids.get(_fold(r["carrier"])),
+                trajectory=str(r.get("trajectory") or ""),
             )
             for r in usable
         ]
+
+
+COST_CACHE_SECONDS = 6 * 3600
+_COST_CACHE: dict[int, tuple[float, float]] = {}  # product id -> (cost, fetched at)
+
+
+def _cached_costs(ids: set[int], now: float) -> dict[int, float]:
+    return {
+        i: _COST_CACHE[i][0]
+        for i in ids
+        if i in _COST_CACHE and now - _COST_CACHE[i][1] < COST_CACHE_SECONDS
+    }
 
 
 def _quote_line(p: dict) -> dict:
@@ -858,6 +912,20 @@ def _quote_line(p: dict) -> dict:
         line["type"] = "VARIABLE"
         line["variation_id"] = int(p["variation_id"])
     return line
+
+
+def _plain_text(text: str) -> str:
+    """Accents and symbols out (Dropi's core rejects some of them), case kept: "Martínez" ->
+    "Martinez", "ñ" -> "n", "N°" -> "N"."""
+    import unicodedata
+
+    base = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", base).strip()
+
+
+def _address_basic(text: str) -> str:
+    """Only letters, digits, spaces and # - . , / (the last attempt at an address Dropi takes)."""
+    return re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9 #\-.,/]", " ", text)).strip()
 
 
 def _order_line(p: dict) -> dict:

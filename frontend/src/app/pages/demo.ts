@@ -13,6 +13,7 @@ import { Api, DemoCall, DemoScenario, DemoState, DemoStep, OrderEvent, Thread } 
 import { Icon } from '../icon';
 import { Theme } from '../theme';
 import { ToolTrace } from '../tool-trace';
+import { TrafficDot } from '../traffic';
 import { ago, dropiNote, fullDate, money, phone as fmtPhone, properName, statusLabel, tone } from '../ui';
 
 const ORDER_KEY = 'tuyos_demo_order';
@@ -41,7 +42,7 @@ const QUICK = ['Sí, confirmo', 'Cancelar', '¿Cuándo llega?'];
 
 @Component({
   selector: 'app-demo',
-  imports: [FormsModule, NgTemplateOutlet, Icon, ToolTrace],
+  imports: [FormsModule, NgTemplateOutlet, Icon, ToolTrace, TrafficDot],
   styles: [`
     :host { display: block; }
     .lead { max-width: 680px; color: var(--muted); font-size: 13.5px; }
@@ -124,6 +125,7 @@ const QUICK = ['Sí, confirmo', 'Cancelar', '¿Cuándo llega?'];
                       <div class="row">
                         @if (r.order; as o) {
                           <span class="pill t-{{ tone(o.status) }}">{{ statusLabel(o.status) }}</span>
+                          <app-traffic [level]="o.traffic" [reason]="o.traffic_reason" />
                           @if (dnote(o); as n) { <span class="pill t-blue">Dropi: {{ n }}</span> }
                           <span class="sub mono">{{ o.shopify_name }}</span>
                         }

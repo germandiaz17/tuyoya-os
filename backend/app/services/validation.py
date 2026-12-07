@@ -6,6 +6,8 @@ Address check (R5), Colombian formats:
 - Nomenclature: "Calle 10 # 20-30", "Cra 5 12 30" -> street type plus three numbers.
 - Blocks: "Mz 4 casa 12" -> manzana plus casa/lote number.
 - Descriptive or rural: "Vereda La Esperanza finca El Roble" -> enough words to find it.
+- Residential complex (address1 + address2 together): a complex word, a unit with a number and
+  the complex name -> "Arboleda campestre" + "Conjunto Payande torre 19 apto 204".
 Urban addresses also need the neighborhood (barrio), unless `require_neighborhood` is off.
 Invariants:
 - No I/O and no clock: the same facts always give the same result.
@@ -81,6 +83,16 @@ CARRIER_WORDS = {
     "deprisa",
 }
 PICKUP_WORDS = {"reclama", "reclamar", "recoge", "recoger", "oficina"}
+# Residential complexes ("Conjunto Payande torre 19 apto 204"): the address is the complex + unit.
+COMPLEX_WORDS = {
+    "conjunto", "conjuntos", "conj", "condominio", "edificio", "edif", "urbanizacion", "urb",
+    "residencial", "unidad", "torres",
+}
+COMPLEX_UNIT_WORDS = {
+    "torre", "t", "bloque", "bl", "interior", "int", "apto", "apt", "ap", "apartamento", "casa",
+    "lote",
+}
+MIN_COMPLEX_NAME_LENGTH = 3
 MIN_RURAL_WORDS = 5
 MIN_DESCRIPTIVE_ADDRESS_WORDS = 4
 MIN_DESCRIPTIVE_WORDS = 6
@@ -94,8 +106,29 @@ def is_office_pickup(address1: str, address2: str = "") -> bool:
     return "oficina" in tokens and bool(tokens & (PICKUP_WORDS - {"oficina"}))
 
 
+def is_complex_address(address1: str, address2: str = "") -> bool:
+    """True for a residential complex: complex word + unit with a number + a complex name.
+
+    Looks at address1 and address2 together, because customers split them anywhere.
+    """
+    tokens = words(f"{address1} {address2}")
+    if not any(t in COMPLEX_WORDS for t in tokens):
+        return False
+    has_unit = any(
+        t in COMPLEX_UNIT_WORDS and nxt.isdigit()
+        for t, nxt in zip(tokens, tokens[1:], strict=False)
+    )
+    if not has_unit:
+        return False
+    reserved = COMPLEX_WORDS | COMPLEX_UNIT_WORDS | UNIT_WORDS | STREET_TYPES
+    return any(
+        len(t) >= MIN_COMPLEX_NAME_LENGTH and t not in reserved and not t.isdigit()
+        for t in tokens
+    )
+
+
 def address_kind(address1: str, address2: str = "") -> str:
-    """'office' | 'street' | 'block' | 'rural' | 'descriptive'."""
+    """'office' | 'street' | 'block' | 'complex' | 'rural' | 'descriptive'."""
     if is_office_pickup(address1, address2):
         return "office"
     tokens = words(address1)
@@ -105,6 +138,8 @@ def address_kind(address1: str, address2: str = "") -> str:
         return "street"
     if any(t in BLOCK_WORDS for t in tokens):
         return "block"
+    if is_complex_address(address1, address2):
+        return "complex"
     return "descriptive"
 
 
@@ -114,7 +149,7 @@ def address_is_complete(address1: str, address2: str) -> bool:
     Office pickups always pass; rural and descriptive addresses are judged by word count.
     """
     kind = address_kind(address1, address2)
-    if kind == "office":
+    if kind in ("office", "complex"):
         return True
     numbers = re.findall(r"\d+", address1)
     if kind == "street":
@@ -135,6 +170,8 @@ def has_neighborhood(address1: str, address2: str) -> bool:
     """True when the address says a barrio: a keyword, or a meaningful word in address2."""
     if any(t in NEIGHBORHOOD_WORDS for t in words(f"{address1} {address2}")):
         return True
+    if is_complex_address(address1, address2):
+        return True  # the complex name is the place
     leftover = [t for t in words(address2) if t not in UNIT_WORDS and not t.isdigit()]
     return any(len(t) >= 3 for t in leftover)
 

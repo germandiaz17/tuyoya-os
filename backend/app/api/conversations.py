@@ -6,10 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.db import get_session
 from app.models import Message, MessageDirection, Order, OrderStatus, utcnow
-from app.services.conversations import mark_reply_handled
+from app.queue import JobQueue, get_queue
+from app.services.conversations import ASSISTED, mark_reply_handled
 from app.services.shopify import normalize_phone
 from app.services.whatsapp import WhatsAppClient, WhatsAppError, get_whatsapp
 
@@ -41,6 +43,7 @@ class ConversationOut(BaseModel):
     order_id: int | None
     order_name: str | None
     order_status: OrderStatus | None
+    order_traffic: str | None = None  # traffic light of that order
     last_message: str
     last_direction: MessageDirection
     last_at: datetime
@@ -114,7 +117,11 @@ async def list_conversations(
             continue
         order = (
             await session.execute(
-                select(Order).where(Order.phone == last.phone).order_by(Order.id.desc()).limit(1)
+                select(Order)
+                .where(Order.phone == last.phone)
+                .options(selectinload(Order.events))
+                .order_by(Order.id.desc())
+                .limit(1)
             )
         ).scalar_one_or_none()
         out.append(
@@ -124,6 +131,7 @@ async def list_conversations(
                 order_id=order.id if order else None,
                 order_name=order.shopify_name if order else None,
                 order_status=order.status if order else None,
+                order_traffic=order.traffic if order else None,
                 last_message=last.body[:140],
                 last_direction=last.direction,
                 last_at=last.created_at,
@@ -155,7 +163,14 @@ async def get_thread(phone: str, session: AsyncSession = Depends(get_session)) -
     if not messages:
         raise HTTPException(status_code=404, detail="sin conversación")
     orders = (
-        (await session.execute(select(Order).where(Order.phone == phone).order_by(Order.id.desc())))
+        (
+            await session.execute(
+                select(Order)
+                .where(Order.phone == phone)
+                .options(selectinload(Order.events))
+                .order_by(Order.id.desc())
+            )
+        )
         .scalars()
         .all()
     )
@@ -164,7 +179,8 @@ async def get_thread(phone: str, session: AsyncSession = Depends(get_session)) -
         phone=phone,
         customer_name=orders[0].customer_name if orders else None,
         orders=[
-            {"id": o.id, "name": o.shopify_name, "status": o.status.value, "total": str(o.total)}
+            {"id": o.id, "name": o.shopify_name, "status": o.status.value, "total": str(o.total),
+             "traffic": o.traffic}
             for o in orders
         ],
         window_open=closes is not None,
@@ -251,3 +267,66 @@ async def send_message(
         mark_reply_handled(order)
     await session.commit()
     return message
+
+
+class ReanswerOut(BaseModel):
+    """Which order and message the assistant will answer."""
+    order_id: int
+    message_id: int
+
+
+@router.post(
+    "/{phone}/reanswer",
+    response_model=ReanswerOut,
+    summary="Re-answer the last customer message",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "No order or no customer message for that phone"},
+        409: {"description": "Window closed, already answered, or the order is not assisted"},
+        422: {"description": "Invalid phone number"},
+    },
+)
+async def reanswer(
+    phone: str,
+    session: AsyncSession = Depends(get_session),
+    queue: JobQueue = Depends(get_queue),
+) -> ReanswerOut:
+    """Queue the chat assistant for the customer's last message when nobody answered it
+    (e.g. the assistant was down). Only inside the 24 h window, only when no reply (ours or the
+    assistant's) came after that message, and only for orders the assistant handles."""
+    phone = _phone(phone)
+    order = (
+        await session.execute(
+            select(Order)
+            .where(Order.phone == phone)
+            .order_by(Order.id.desc())
+            .limit(1)
+            .options(selectinload(Order.events), selectinload(Order.messages))
+        )
+    ).scalar_one_or_none()
+    if order is None:
+        raise HTTPException(status_code=404, detail="no hay pedido para ese teléfono")
+    messages = sorted(order.messages, key=lambda m: m.id)
+    inbound = [m for m in messages if m.direction == MessageDirection.INBOUND]
+    if not inbound:
+        raise HTTPException(status_code=404, detail="el cliente no ha escrito")
+    last = inbound[-1]
+    if await _window(session, phone) is None:
+        raise HTTPException(status_code=409, detail="pasaron más de 24 h: solo plantillas")
+    if order.status not in ASSISTED:
+        raise HTTPException(
+            status_code=409, detail="el asistente no atiende pedidos en este estado"
+        )
+    answered = any(
+        e.type == "chat_answered" and (e.data or {}).get("message_id") == last.id
+        for e in order.events
+    )
+    if answered or any(
+        m.direction == MessageDirection.OUTBOUND and m.id > last.id for m in messages
+    ):
+        raise HTTPException(status_code=409, detail="ese mensaje ya tiene respuesta")
+    stamp = int(utcnow().timestamp())
+    await queue.enqueue(
+        "answer_customer", order.id, last.id, job_id=f"answer_customer:{last.id}:re{stamp}"
+    )
+    return ReanswerOut(order_id=order.id, message_id=last.id)

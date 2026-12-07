@@ -100,6 +100,16 @@ def test_intent_and_format():
     assert format_cop(Decimal("89900.00")) == "$89.900"
 
 
+def test_intent_reads_everyday_confirmations():
+    """#1146: "Así es mi pedido tal cual" stayed unconfirmed while the assistant was down."""
+    for text in ("Así es mi pedido tal cual", "Tal cual", "Correcto", "Está bien",
+                 "De acuerdo", "Perfecto", "Exacto", "ok sí lo necesito"):
+        assert intent(text) == "confirm", text
+    for text in ("Tal vez mañana", "Correcto pero cambien la dirección", "Ok", "Listo",
+                 "Está bien, ¿cuándo llega?", "Perfecto, cuánto cuesta el envío", "No"):
+        assert intent(text) is None, text
+
+
 def test_quiet_hours_bogota():
     def utc(h):  # Bogotá is UTC-5
         return datetime(2026, 10, 26, h, 0, tzinfo=UTC)
@@ -331,6 +341,18 @@ def test_product_summary_uses_short_titles():
     assert product_summary(order) == "2 x Creatina en gomitas + 1 x Magnesio 7"
 
 
+def test_product_summary_names_size_and_color():
+    """The customer confirms exactly what ships: #1146 asked "Confirme talla y color"."""
+    order = Order(customer_name="Julián", quantity=1, raw={"line_items": [
+        {"quantity": 1, "title": "Polo Piqué Clásico Hombre – Regalo de Navidad",
+         "variant_title": "M / Verde Militar"},
+        {"quantity": 2, "title": "Crema Candela 300 ml", "variant_title": "Default Title"},
+    ]})
+    assert product_summary(order) == (
+        "1 x Polo Piqué Clásico Hombre (M / Verde Militar) + 2 x Crema Candela 300 ml"
+    )
+
+
 async def test_cli_send_test(monkeypatch, capsys):
     from app import cli
 
@@ -467,3 +489,19 @@ def test_no_quiet_hours_by_default():
     s = Settings()
     assert not is_quiet(utc(2), "America/Bogota", s.quiet_before_hour, s.quiet_after_hour)
     assert not is_quiet(utc(8), "America/Bogota", s.quiet_before_hour, s.quiet_after_hour)
+
+
+async def test_template_params_have_no_line_breaks():
+    """Meta rejects a parameter with a new line (error 132018): an address is flattened."""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"messages": [{"id": "wamid.OUT"}]})
+
+    wa = WhatsAppClient(wa_settings(), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await wa.send_template(PHONE, "confirmacion_pedido", "es",
+                           ["Ana", "frente al colegio\nConfite", "a\t\tb     c", ""])
+    body = json.loads(seen[0].content)
+    params = [p["text"] for p in body["template"]["components"][0]["parameters"]]
+    assert params == ["Ana", "frente al colegio Confite", "a b c", "-"]

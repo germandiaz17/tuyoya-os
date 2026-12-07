@@ -3,10 +3,10 @@
 ## At a glance
 
 - TuyOS is an operations back office for cash-on-delivery dropshipping in Colombia: Shopify order, validation rules, WhatsApp confirmation, Dropi order through Dropi's MCP, shipment tracking, customer notices and an Angular PWA panel.
-- Dropi MCP tools used in the production flow: <!-- metric:dropi_tools_production -->8<!-- /metric --> of the <!-- metric:dropi_tools_referenced -->11<!-- /metric --> referenced in the code (`list_statuses` was used offline; `list_products` and `list_categories` only exist in the simulator). Table in section 4.
+- Dropi MCP tools used in the production flow: <!-- metric:dropi_tools_production -->9<!-- /metric --> of the <!-- metric:dropi_tools_referenced -->11<!-- /metric --> referenced in the code (`list_statuses` was used offline; `list_products` and `list_categories` only exist in the simulator). Table in section 4.
 - Before creating a Dropi order it searches for the customer's orders with `list_orders`, because Shopify's Dropi app may have uploaded it already. A failed lookup never creates an order.
 - The dispatch calls (`list_orders`, `create_order`), the `get_order` reads that bring a new Dropi status and the chat assistant's tool calls leave a `tool_call` event on the order (tool, summary, ok, milliseconds), visible in the panel. The R3 and R4 lookups are recorded in `risk_assessed` and `risk_warning` events.
-- Backend tests: <!-- metric:tests_collected -->679<!-- /metric --> collected cases in <!-- metric:test_files -->38<!-- /metric --> files, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They run without network or secrets.
+- Backend tests: <!-- metric:tests_collected -->770<!-- /metric --> collected cases in <!-- metric:test_files -->46<!-- /metric --> files, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They run without network or secrets.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> test files. The PWA is installable and receives Web Push, but has no offline cache.
 - Try it without credentials: `make demo` (two commands, section 2). Interactive API docs in the demo: http://127.0.0.1:8001/docs.
 - This file maps each claim to code, a test and a command. Numbers come from a script (`make verify`), not from memory.
@@ -149,7 +149,7 @@ Los límites conocidos de seguridad están en la sección 7 y en [SECURITY.md](S
 
 ## 4. Las herramientas del MCP de Dropi
 
-Totales: <!-- metric:dropi_tools_production -->8<!-- /metric --> en el flujo de producción, de las <!-- metric:dropi_tools_referenced -->11<!-- /metric --> que aparecen en el código. Las otras tres no se usan en producción: `list_statuses` es fuera de línea y las otras dos solo existen en el simulador.
+Totales: <!-- metric:dropi_tools_production -->9<!-- /metric --> en el flujo de producción, de las <!-- metric:dropi_tools_referenced -->11<!-- /metric --> que aparecen en el código. Las otras tres no se usan en producción: `list_statuses` es fuera de línea y las otras dos solo existen en el simulador.
 
 | Herramienta | Uso | Dónde | Para qué | Test |
 |---|---|---|---|---|
@@ -171,31 +171,31 @@ Todas salen de comandos; `make verify` las recalcula y falla si algún valor de 
 
 | Métrica | Valor |
 |---|---|
-| Casos de prueba recolectados (`pytest --co -q`) | <!-- metric:tests_collected -->679<!-- /metric --> |
-| Archivos de prueba del backend | <!-- metric:test_files -->38<!-- /metric --> |
+| Casos de prueba recolectados (`pytest --co -q`) | <!-- metric:tests_collected -->770<!-- /metric --> |
+| Archivos de prueba del backend | <!-- metric:test_files -->46<!-- /metric --> |
 | Casos del clasificador de estados (dentro del total anterior) | <!-- metric:classifier_cases -->188<!-- /metric --> |
-| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->11523<!-- /metric --> |
-| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->6332<!-- /metric --> |
-| Líneas de TypeScript del frontend | <!-- metric:ts_lines -->3525<!-- /metric --> |
-| Módulos de Python no vacíos en `backend/app` | <!-- metric:py_app_modules -->50<!-- /metric --> |
-| Operaciones HTTP en OpenAPI | <!-- metric:http_operations -->42<!-- /metric --> |
-| Rutas en OpenAPI | <!-- metric:http_paths -->37<!-- /metric --> |
+| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->12803<!-- /metric --> |
+| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->7631<!-- /metric --> |
+| Líneas de TypeScript del frontend | <!-- metric:ts_lines -->3832<!-- /metric --> |
+| Módulos de Python no vacíos en `backend/app` | <!-- metric:py_app_modules -->53<!-- /metric --> |
+| Operaciones HTTP en OpenAPI | <!-- metric:http_operations -->45<!-- /metric --> |
+| Rutas en OpenAPI | <!-- metric:http_paths -->40<!-- /metric --> |
 | Herramientas del servidor MCP de TuyOS | <!-- metric:agent_mcp_tools -->16<!-- /metric --> |
 | Herramientas del asistente de chat (de ellas, con Dropi) | <!-- metric:assistant_tools -->7<!-- /metric --> (<!-- metric:assistant_dropi_tools -->3<!-- /metric -->) |
-| Funciones registradas en el worker | <!-- metric:worker_jobs -->13<!-- /metric --> |
-| Entradas de cron del worker | <!-- metric:cron_entries -->6<!-- /metric --> |
+| Funciones registradas en el worker | <!-- metric:worker_jobs -->16<!-- /metric --> |
+| Entradas de cron del worker | <!-- metric:cron_entries -->9<!-- /metric --> |
 | Estados del pedido | <!-- metric:order_statuses -->16<!-- /metric --> |
-| Herramientas de Dropi: en el código / en producción | <!-- metric:dropi_tools_referenced -->11<!-- /metric --> / <!-- metric:dropi_tools_production -->8<!-- /metric --> |
-| Reglas automatizadas (R1, R2, R3, R4, R5, R12) | <!-- metric:automated_rules -->7<!-- /metric --> |
+| Herramientas de Dropi: en el código / en producción | <!-- metric:dropi_tools_referenced -->11<!-- /metric --> / <!-- metric:dropi_tools_production -->9<!-- /metric --> |
+| Reglas automatizadas (R1, R2, R3, R4, R5, R12) | <!-- metric:automated_rules -->8<!-- /metric --> |
 | Migraciones de base de datos | <!-- metric:migrations -->5<!-- /metric --> |
-| Campos de configuración (`Settings`) | <!-- metric:settings_fields -->63<!-- /metric --> |
+| Campos de configuración (`Settings`) | <!-- metric:settings_fields -->65<!-- /metric --> |
 | Páginas del panel | <!-- metric:panel_pages -->7<!-- /metric --> |
 | Archivos de prueba del frontend | <!-- metric:frontend_spec_files -->0<!-- /metric --> |
 
 Notas para leerlas bien:
 
 - Las líneas se cuentan con `wc -l`: incluyen líneas en blanco y comentarios.
-- Los <!-- metric:classifier_cases -->188<!-- /metric --> casos del clasificador están **dentro** de los <!-- metric:tests_collected -->679<!-- /metric -->: es un solo test parametrizado, uno por línea del fixture.
+- Los <!-- metric:classifier_cases -->188<!-- /metric --> casos del clasificador están **dentro** de los <!-- metric:tests_collected -->770<!-- /metric -->: es un solo test parametrizado, uno por línea del fixture.
 - Los tests usan SQLite en memoria; en producción la base es Postgres. Las diferencias de motor (por ejemplo, el bloqueo de fila de `send_confirmation`) no se ejercitan con SQLite.
 - El frontend no tiene tests automáticos (<!-- metric:frontend_spec_files -->0<!-- /metric -->). Lo único que se comprueba del frontend en CI es que compila.
 
@@ -222,7 +222,7 @@ Cada una con su evidencia.
 - **Una tienda y una contraseña de administrador.** El token de sesión dura 12 horas y no se puede revocar (`backend/app/auth.py:TOKEN_TTL_SECONDS`); un intento fallido espera 1 segundo y no hay bloqueo por intentos (`backend/app/api/auth.py:login`). La configuración es de una sola tienda (`backend/app/config.py:Settings`).
 - **Tokens de Dropi sin cifrar en la aplicación.** Los guarda `McpOAuth` en la fila `dropi_mcp_auth` de la tabla `settings` (`backend/app/services/mcp_oauth.py:SETTING_KEY`); el código no los cifra.
 - **PWA sin caché offline.** `frontend/public/sw.js` solo atiende `push` y `notificationclick`; no intercepta `fetch`. La app es instalable (`frontend/public/manifest.webmanifest`) y recibe Web Push, pero sin conexión no carga.
-- **R6 a R11 no están automatizadas.** Son reglas operativas del documento de requisitos; solo se automatizan R1, R2, R3, R4, R5 y R12 (<!-- metric:automated_rules -->7<!-- /metric -->).
+- **R6 a R11 no están automatizadas.** Son reglas operativas del documento de requisitos; solo se automatizan R1, R2, R3, R4, R5 y R12 (<!-- metric:automated_rules -->8<!-- /metric -->).
 - **Mapeo de productos estático.** Shopify a Dropi se define a mano en `DROPI_PRODUCT_MAP` (`backend/app/services/risk.py:dropi_products`); un producto sin mapeo bloquea el pedido (`tests/test_risk_dispatch.py::test_unmapped_product_blocks`).
 - **Hipótesis sin confirmar.** El rechazo genérico «core rejected the request» pudo deberse a la grafía de la ciudad y del departamento. TuyOS ahora envía la grafía de Dropi (`tests/test_dropi_mcp.py::test_create_order_sends_dropis_own_city_and_department`), pero no se ha confirmado que esa fuera la causa.
 - **Una falla de R3 no bloquea.** Si la consulta de la huella falla, el pedido sigue y queda una advertencia «R3 sin verificar» (`backend/app/services/risk.py:assess`); la decisión de revisar esos pedidos es de una persona.

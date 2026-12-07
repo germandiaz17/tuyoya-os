@@ -12,6 +12,7 @@ import { HttpClient, HttpInterceptorFn } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { tap } from 'rxjs';
+import type { Traffic } from './traffic';
 
 export interface OrderEvent { type: string; source: string; data: Record<string, unknown>; created_at: string; }
 export interface NoveltyAction {
@@ -27,9 +28,11 @@ export interface Order {
   dropi_status?: string | null;
   novelty_action?: NoveltyAction | null;
   products?: { title: string; quantity: number }[];
+  /** Profitability traffic light; null/undefined = not evaluated yet. */
+  traffic?: Traffic | null; traffic_reason?: string; margin?: number | null; expected_profit?: number | null;
 }
 export interface OrderDetail extends Order { events: OrderEvent[]; }
-export interface Summary { counts: Record<string, number>; attention: Order[]; }
+export interface Summary { counts: Record<string, number>; attention: Order[]; traffic_counts?: Record<string, number>; }
 export interface SweepItem { order_id: number; name: string; customer: string; phone: string | null; city: string; status: string; days: number; tracking: string | null; risk?: boolean; }
 export interface Sweep {
   at?: string; configured?: boolean; incidents?: SweepItem[]; stalled?: SweepItem[]; at_office?: SweepItem[];
@@ -39,14 +42,14 @@ export type OrderAction = 'confirm' | 'cancel' | 'resend_confirmation';
 export interface NoticeTemplate { name: string; body: string; needs_reason: boolean; }
 export interface Conversation {
   phone: string; customer_name: string | null; order_id: number | null; order_name: string | null;
-  order_status: string | null; last_message: string; last_direction: string; last_at: string; unread: number;
+  order_status: string | null; order_traffic?: Traffic | null; last_message: string; last_direction: string; last_at: string; unread: number;
 }
 export interface ChatMessage {
   id: number; order_id: number | null; direction: 'inbound' | 'outbound'; template: string | null;
   body: string; status: string; created_at: string;
 }
 export interface Thread {
-  phone: string; customer_name: string | null; orders: { id: number; name: string; status: string; total: string }[];
+  phone: string; customer_name: string | null; orders: { id: number; name: string; status: string; total: string; traffic?: Traffic | null }[];
   window_open: boolean; window_closes_at: string | null; messages: ChatMessage[];
 }
 
@@ -63,6 +66,7 @@ export interface Integration {
   detail: string | null; mode: 'oauth' | 'token' | 'demo' | null; simulated?: boolean; url: string | null; expires_at: string | null;
   last_error: string | null; tools: string[] | null;
 }
+export interface IntegrationHealth { key: 'dropi' | 'whatsapp' | 'anthropic' | 'shopify' | string; name: string; status: 'ok' | 'warn' | 'down'; detail: string; checked_at: string; }
 export interface McpTestResult { ok: boolean; tools: { name: string; description: string }[]; error: string | null; }
 export interface ToolCallData { server: 'dropi' | 'tuyos' | string; tool: string; args?: Record<string, unknown>; summary?: string; ok?: boolean; ms?: number; error?: string; }
 export interface IntegrationAlert { key: string; level: 'error' | 'warning'; message: string; at: string; action_url: string | null; }
@@ -153,8 +157,8 @@ export class Api {
     this.router.navigateByUrl('/login');
   }
 
-  orders(status?: string) {
-    return this.http.get<Order[]>('/api/orders', { params: { limit: 100, ...(status ? { status } : {}) } });
+  orders(status?: string, traffic?: string) {
+    return this.http.get<Order[]>('/api/orders', { params: { limit: 100, ...(status ? { status } : {}), ...(traffic ? { traffic } : {}) } });
   }
   order(id: number) { return this.http.get<OrderDetail>(`/api/orders/${id}`); }
   pushKey() { return this.http.get<{ key: string }>('/api/push/key'); }
@@ -166,6 +170,7 @@ export class Api {
   action(id: number, action: OrderAction, note = '') {
     return this.http.post<OrderDetail>(`/api/orders/${id}/actions`, { action, note });
   }
+  retryDropi(id: number) { return this.http.post<OrderDetail>(`/api/orders/${id}/retry-dropi`, {}); }
   noticeTemplates() { return this.http.get<NoticeTemplate[]>('/api/orders/notice-templates'); }
   sendNotice(id: number, template: string, reason = '') {
     return this.http.post<OrderDetail>(`/api/orders/${id}/notices`, { template, reason });
@@ -181,6 +186,7 @@ export class Api {
     return this.http.patch<BoardTask>(`/api/board/tasks/${id}`, body);
   }
   integrations() { return this.http.get<Integration[]>('/api/integrations'); }
+  integrationsHealth() { return this.http.get<IntegrationHealth[]>('/api/integrations/health'); }
   connectDropi() { return this.http.post<{ authorize_url: string }>('/api/integrations/dropi/connect', {}); }
   disconnectDropi() { return this.http.post<{ ok: boolean }>('/api/integrations/dropi/disconnect', {}); }
   testDropi() { return this.http.post<McpTestResult>('/api/integrations/dropi/test', {}); }
@@ -189,6 +195,10 @@ export class Api {
   markRead(phone: string) { return this.http.post(`/api/conversations/${phone.replace('+', '')}/read`, {}); }
   send(phone: string, text: string) {
     return this.http.post<ChatMessage>(`/api/conversations/${phone.replace('+', '')}/messages`, { text });
+  }
+  reanswer(phone: string) {
+    return this.http.post<{ order_id: number; message_id: number }>(
+      `/api/conversations/${phone.replace('+', '')}/reanswer`, {});
   }
 }
 

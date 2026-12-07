@@ -16,7 +16,9 @@ from app.services.conversations import NOT_A_CLEAR_YES, _clear_yes
 from app.services.validation import fold
 
 NOVELTY_TEMPLATES = ("novedad_entrega", "direccion_no_encontrada")
-WAIT_REMINDER_HOURS = 24
+WAIT_REMINDER_HOURS = 24  # no reply this long: the report flags it and the follow-up re-sends
+ESCALATE_HOURS = 48  # no reply this long: the owner gets a push to call the customer
+MAX_AUTO_RESENDS = 2  # automatic re-sends per order and status family
 
 NO_PHRASES = (
     "cancela", "no lo quiero", "no la quiero", "no lo necesito", "no la necesito",

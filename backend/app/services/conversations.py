@@ -42,13 +42,15 @@ ASSISTED = (
 )
 # Free text that clearly means "yes, I want it": "si", "ok si lo necesito", "dale", "confirmo".
 YES_LEAD = re.compile(
-    r"^(?:(?:ok|okay|oki|listo|claro|bueno|pues)\s+)*(?:si+|sip|sisas|dale|confirmo)\b"
+    r"^(?:(?:ok|okay|oki|listo|claro|bueno|pues)\s+)*"
+    r"(?:si+|sip|sisas|dale|confirmo|asi es|tal cual|correcto|esta bien|de acuerdo|perfecto"
+    r"|exacto|todo bien|todo correcto)\b"
 )
 YES_ALONE = {"dale", "de una", "listo dale", "claro que si", "por supuesto", "confirmado"}
 NOT_A_CLEAR_YES = {
     "no", "pero", "cuando", "cuanto", "cuantos", "donde", "como", "que", "porque", "cambiar",
     "cambio", "otra", "otro", "otras", "otros", "antes", "despues", "mañana", "manana", "hoy",
-    "cancelar", "cancela", "tal", "vez", "quiza", "quizas", "pensar", "pienso", "duda",
+    "cancelar", "cancela", "vez", "quiza", "quizas", "pensar", "pienso", "duda",
 }
 
 
@@ -72,10 +74,18 @@ def product_title(title: str) -> str:
     return title.strip() or "Producto"
 
 
+def _variant(item: dict) -> str:
+    """Size/color the customer picked ("M / Verde Militar"); "" for products without one."""
+    variant = str(item.get("variant_title") or "").strip()
+    return "" if variant.lower() in ("", "default title") else f" ({variant})"
+
+
 def product_summary(order: Order) -> str:
+    """'1 x Polo Piqué (M / Verde Militar)': the customer confirms exactly what will ship."""
     items = (order.raw or {}).get("line_items") or []
     parts = [
-        f"{int(i.get('quantity') or 1)} x {product_title(i.get('title') or '')}" for i in items
+        f"{int(i.get('quantity') or 1)} x {product_title(i.get('title') or '')}{_variant(i)}"
+        for i in items
     ]
     return " + ".join(parts) if parts else f"{order.quantity} x Producto"
 
@@ -216,10 +226,13 @@ async def handle_inbound(session: AsyncSession, inbound: InboundMessage) -> Inbo
         return InboundResult(None, message)
 
     action = intent(inbound.text)
-    if order.status == OrderStatus.AWAITING_CONFIRMATION and action == "confirm":
+    # VALIDATED too: when the confirmation template failed, the customer may still answer "sí"
+    # to a recap sent by hand; dispatch keeps the risk hold either way.
+    waiting = order.status in (OrderStatus.AWAITING_CONFIRMATION, OrderStatus.VALIDATED)
+    if waiting and action == "confirm":
         set_status(order, OrderStatus.CONFIRMED, "cliente confirmó por WhatsApp", "whatsapp")
         return InboundResult(order, message, ack="confirm")
-    elif order.status == OrderStatus.AWAITING_CONFIRMATION and action == "cancel":
+    elif waiting and action == "cancel":
         set_status(order, OrderStatus.CANCELLED, "cliente canceló por WhatsApp", "whatsapp")
         return InboundResult(order, message, ack="cancel")
     else:

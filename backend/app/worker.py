@@ -4,19 +4,27 @@ Pipeline: a new order is validated (R1, R2, R5) and ends as validated / needs_in
 Validated orders get the risk rules (R4, R3) and the WhatsApp confirmation template (respecting
 quiet hours); orders missing data get a request for it; customer replies are read by the chat
 assistant. Confirmed orders are linked or created in Dropi by `dispatch_confirmed`.
-Jobs (WorkerSettings.functions, 13): process_new_order, revalidate_order, send_confirmation,
-send_missing_info, remind_confirmation, answer_customer, send_ack, sweep_shipments,
-push_attention, dispatch_confirmed, send_auto_notice, sync_statuses, dropi_keepalive.
-Crons (5 entries): sweep_shipments at 08:00 and 19:30 Bogotá, push_attention and
-dispatch_confirmed every minute, sync_statuses every 15 minutes.
+Jobs (WorkerSettings.functions, 16): process_new_order, revalidate_order, revalidate_waiting,
+send_confirmation, send_missing_info, remind_confirmation, answer_customer, send_ack,
+sweep_shipments, push_attention, dispatch_confirmed, send_auto_notice, sync_statuses,
+dropi_keepalive, follow_up_notices, check_health.
+Crons (9 entries): sweep_shipments at 08:00 and 19:30 Bogotá, push_attention and
+dispatch_confirmed every minute, sync_statuses every 15 minutes, dropi_keepalive every 5
+minutes, revalidate_waiting hourly at minute 5, follow_up_notices hourly at minute 20, check_health
+every 10 minutes.
 Invariants:
 - `list_orders` runs before every `create_order`: an existing Dropi order is linked, not created.
 - If Dropi cannot be asked (or errors), nothing is created and the next minute tries again.
 - Jobs are idempotent: queued with a `job_id`, and each one re-checks the order's status.
 - Every Dropi call leaves a `tool_call` event on the order.
+- The carrier always comes from our own choice (risk assessment or `carrier_selected`), never
+  from Dropi's default; no carrier means exception, not a create.
+- Without the assistant (not configured or failing), `answer_customer` reads address/surname
+  replies by rule (services/reply_fallback.py) so a needs_info order does not stay stuck.
 On failure: transient create errors retry (2 min, then 10 min, 3 attempts) and then go to
 exception; a rejection or an unknown error goes to exception at once.
-Tests: tests/test_risk_dispatch.py, tests/test_dispatch_mcp.py, tests/test_whatsapp.py
+Tests: tests/test_risk_dispatch.py, tests/test_dispatch_mcp.py, tests/test_whatsapp.py,
+tests/test_assistant.py, tests/test_worker_fallback.py
 """
 
 import logging
@@ -50,13 +58,15 @@ from app.services.dropi_status import (
     classify,
     normalize,
 )
-from app.services.orders import add_event, set_status
+from app.services.health import check_health
+from app.services.orders import add_event, edit_order, set_status
 from app.services.push import notify_attention
+from app.services.reply_fallback import apply_reply
 from app.services.review import missing_for, review
-from app.services.risk import _national, assess
+from app.services.risk import _national, assess, choose_carrier
 from app.services.schedule import next_send_time
 from app.services.shipments import apply_shipment
-from app.services.sweep import run_sweep, sync_shipments
+from app.services.sweep import run_followups, run_sweep, sync_shipments
 from app.services.templates import CONFIRMATION, MISSING_INFO, REMINDER, get_template
 from app.services.whatsapp import WhatsAppError, get_whatsapp
 
@@ -107,6 +117,43 @@ async def revalidate_order(ctx: dict, order_id: int, token: str = "") -> str:
 
     await _follow_up(ctx, order_id, status, tag=f":r{token}")
     return str(status)
+
+
+def _last_missing(order: Order) -> list | None:
+    return next(
+        (e.data.get("fields") for e in reversed(order.events) if e.type == "missing_data"), None
+    )
+
+
+async def revalidate_waiting(ctx: dict) -> int:
+    """Hourly: re-run the rules on every order waiting for data (needs_info).
+
+    Catches orders that became valid without a trigger (a rule or setting changed, a data fix
+    that skipped `revalidate_order`). An order that validates gets its confirmation through
+    `_follow_up`. One still waiting is left alone: `review` records `missing_data` only when
+    the missing fields change, and `send_missing_info` never asks twice for the same fields.
+    Returns how many orders became validated.
+    """
+    settings = get_settings()
+    tag = f":w{datetime.now(UTC):%Y%m%d%H}"
+    follow: list[tuple[int, OrderStatus]] = []
+    async with SessionLocal() as session:
+        query = (
+            select(Order)
+            .where(Order.status == OrderStatus.NEEDS_INFO)
+            .options(selectinload(Order.events))
+        )
+        for order in (await session.execute(query)).scalars():
+            before = _last_missing(order)
+            status = review(order, settings)
+            if status == OrderStatus.VALIDATED or (
+                status == OrderStatus.NEEDS_INFO and _last_missing(order) != before
+            ):
+                follow.append((order.id, status))
+        await session.commit()
+    for order_id, status in follow:
+        await _follow_up(ctx, order_id, status, tag=tag)
+    return sum(1 for _, status in follow if status == OrderStatus.VALIDATED)
 
 
 async def send_missing_info(ctx: dict, order_id: int) -> str:
@@ -221,11 +268,8 @@ async def send_confirmation(ctx: dict, order_id: int, immediate: bool = False) -
                        "message": verdict.warning, **verdict.data})
         # The risk rules decide whether the order ships, never whether the customer is written to:
         # a blocked order still gets its confirmation and `dispatch_confirmed` holds it afterwards.
-        if not verdict.ok:
-            add_event(order, "risk_assessed", "system",
-                      {"ok": False, "reason": verdict.reason, **verdict.data})
-        elif "carrier" in verdict.data:
-            add_event(order, "risk_assessed", "system", {"ok": True, **verdict.data})
+        if not verdict.ok or "carrier" in verdict.data or verdict.level != "green":
+            add_event(order, "risk_assessed", "system", verdict.record())
         whatsapp = get_whatsapp()
         if not whatsapp.configured:
             add_event(order, "whatsapp_not_configured", "system", {})
@@ -399,6 +443,57 @@ SHIPPING_SITUATION = (
 )
 
 
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _reply_text(order: Order) -> str:
+    """What the customer wrote since we last asked for data (the last message if never asked)."""
+    inbound = [m for m in order.messages if m.direction == MessageDirection.INBOUND]
+    asked = [e.created_at for e in order.events if e.type == "missing_data_requested"]
+    if asked and inbound:
+        since = _aware(max(asked))
+        recent = [m for m in inbound if _aware(m.created_at) > since]
+        inbound = recent or inbound[-1:]
+    elif inbound:
+        inbound = inbound[-1:]
+    return " ".join(m.body.strip() for m in inbound if m.body and m.body.strip())
+
+
+async def _fallback_reply(ctx: dict, session, order: Order, settings, message_id: int) -> bool:
+    """Read the customer's reply without the assistant (see services/reply_fallback.py).
+
+    Applies the address / surname through the same edit as the panel (kept across Shopify
+    updates), records `reply_applied` and re-reviews. Returns True when the order became
+    VALIDATED: the changes are committed and the confirmation is queued right away.
+    """
+    if order.status != OrderStatus.NEEDS_INFO:
+        return False
+    if any(e.type == "reply_applied" and e.data.get("message_id") == message_id
+           for e in order.events):
+        return False  # a retried job must not apply the same reply twice
+    text = _reply_text(order)
+    result = apply_reply(order, text, missing_for(order, settings), settings)
+    if result is None:
+        return False
+    edit_order(order, result.changes, "system", "respuesta del cliente (sin asistente)",
+               allow_empty=("address2",))
+    add_event(order, "reply_applied", "system", {
+        "fields": sorted(result.changes), "kind": result.kind, "text": text[:200],
+        "message_id": message_id})
+    status = review(order, settings)
+    if status == OrderStatus.VALIDATED:
+        add_event(order, "chat_answered", "system", {"message_id": message_id})
+    await session.commit()
+    if status != OrderStatus.VALIDATED:
+        return False
+    if ctx.get("redis") is not None:
+        await ctx["redis"].enqueue_job(
+            "send_confirmation", order.id, True, _job_id=f"send_confirmation:m{message_id}"
+        )
+    return True
+
+
 async def answer_customer(ctx: dict, order_id: int, message_id: int) -> str:
     """Read the customer's latest messages and answer by WhatsApp with the tool-using agent."""
     settings = get_settings()
@@ -421,6 +516,10 @@ async def answer_customer(ctx: dict, order_id: int, message_id: int) -> str:
             for e in order.events
         ):
             return "skipped"
+        if not assistant.configured and await _fallback_reply(
+            ctx, session, order, settings, message_id
+        ):
+            return "fallback_validated"
         if not assistant.configured or not whatsapp.configured:
             add_event(order, "assistant_not_configured", "system", {})
             await session.commit()
@@ -444,6 +543,8 @@ async def answer_customer(ctx: dict, order_id: int, message_id: int) -> str:
             await session.commit()
             await raise_alert("assistant", f"{type(exc).__name__}: {safe_error(str(exc), 300)}",
                               settings=settings)
+            if await _fallback_reply(ctx, session, order, settings, message_id):
+                return "fallback_validated"
             raise
         await clear_alert("assistant")
 
@@ -559,6 +660,14 @@ async def sweep_shipments(ctx: dict) -> str:
     return "ok" if dropi.configured else "not_configured"
 
 
+async def follow_up_notices(ctx: dict) -> str:
+    """Hourly: re-send ignored novelty / office notices (24 h) and push the owner (48 h)."""
+    async with SessionLocal() as session:
+        done = await run_followups(session, get_settings())
+    log.info("follow_up_notices: %s re-sent, %s alerts", done["resent"], done["alerts"])
+    return f"resent={done['resent']} alerts={done['alerts']}"
+
+
 async def dropi_keepalive(ctx: dict) -> str:
     """Every 5 minutes: renew Dropi's login before it expires so it never needs reconnecting."""
     from app.services.mcp_oauth import McpOAuth
@@ -628,6 +737,11 @@ def _create_retries(order: Order) -> list:
         if event.type == "status_changed" and (event.data or {}).get("to") == "confirmed":
             start = index + 1
     return [e for e in events[start:] if e.type == "dropi_create_retry"]
+
+
+def _opaque_rejection(detail: str) -> bool:
+    """Dropi refused without saying why (its "core rejected the request")."""
+    return "core rejected" in (detail or "").lower()
 
 
 def _waiting_to_retry(order: Order) -> bool:
@@ -726,6 +840,30 @@ def _risk_hold(order: Order) -> str:
     return ""
 
 
+async def _carrier_for(order: Order, dropi, settings, assessed: dict) -> int | str | None:
+    """Carrier id to send to Dropi: never leave the choice to Dropi.
+
+    Uses the one the risk assessment (or an earlier `carrier_selected`) already chose; otherwise
+    quotes now (orders a person confirmed from needs_info / exception were never assessed) and
+    records `carrier_selected`. Returns a Spanish reason (str) when no carrier can be chosen.
+    """
+    if assessed.get("carrier_id"):
+        return assessed["carrier_id"]
+    earlier = next(
+        (e.data for e in reversed(order.events) if e.type == "carrier_selected"), {}
+    )
+    if earlier.get("carrier_id"):
+        return earlier["carrier_id"]
+    quote, reason = await choose_carrier(order, dropi, settings)
+    if quote is None or not quote.carrier_id:
+        return reason or "la cotización no trae transportadora"
+    add_event(order, "carrier_selected", "system", {
+        "carrier": quote.carrier, "carrier_id": quote.carrier_id,
+        "cost": round(quote.cost), "trajectory": quote.trajectory,
+    })
+    return quote.carrier_id
+
+
 async def dispatch_confirmed(ctx: dict) -> int:
     """Every minute: for each confirmed order, look for it in Dropi first (Shopify uploads orders
     on its own) and link it; create it only when it does not exist. Does nothing until Dropi is
@@ -798,7 +936,21 @@ async def dispatch_confirmed(ctx: dict) -> int:
                 set_status(order, OrderStatus.EXCEPTION,
                            f"{hold} · el cliente ya confirmó: decide si se despacha"[:255])
                 continue
-            request = build_request(order, settings, assessed.get("carrier_id"))
+            try:
+                carrier_id = await _carrier_for(order, dropi, settings, assessed)
+            except (DropiUnavailable, DropiAuthError) as exc:
+                # Dropi down for a moment: no exception, the next minute quotes again.
+                log.warning("order %s: quote failed, retrying: %s", order.id, exc)
+                continue
+            if isinstance(carrier_id, str):
+                set_status(
+                    order,
+                    OrderStatus.EXCEPTION,
+                    f"no se pudo elegir transportadora: {carrier_id}; "
+                    "revisa la ciudad y vuelve a confirmar"[:255],
+                )
+                continue
+            request = build_request(order, settings, carrier_id)
             if isinstance(request, str):
                 set_status(order, OrderStatus.EXCEPTION, f"no se pudo crear en Dropi: {request}")
                 continue
@@ -859,8 +1011,18 @@ async def dispatch_confirmed(ctx: dict) -> int:
             except DropiRejected as exc:
                 detail = exc.detail or safe_error(str(exc), 500)
                 _trace(order, "create_order", args, f"error: {exc}", False, started, error=detail)
+                attempt = len(_create_retries(order)) + 1
+                if _opaque_rejection(detail) and attempt < CREATE_MAX_ATTEMPTS:
+                    # "core rejected" gives no reason and has come and gone with Dropi's own
+                    # hiccups: try again on its own before asking the owner (nothing was created).
+                    retry_after = _now() + CREATE_BACKOFF[min(attempt, len(CREATE_BACKOFF)) - 1]
+                    add_event(order, "dropi_create_retry", "system", {
+                        "attempt": attempt, "max": CREATE_MAX_ATTEMPTS,
+                        "error": safe_error(detail, 300), "retry_after": retry_after.isoformat()})
+                    continue
                 add_event(order, "dropi_create_failed", "system", {
-                    "kind": "rejected", "error": str(exc)[:200], "detail": detail})
+                    "kind": "rejected", "error": str(exc)[:200], "detail": detail,
+                    "attempts": attempt})
                 set_status(
                     order,
                     OrderStatus.EXCEPTION,
@@ -884,7 +1046,10 @@ async def dispatch_confirmed(ctx: dict) -> int:
             _trace(order, "create_order", args, f"pedido {result.dropi_id} creado", True, started)
             await clear_alert("dropi_wallet")
             order.dropi_order_id = result.dropi_id
-            order.carrier = assessed.get("carrier") or order.carrier
+            chosen_name = next(
+                (e.data.get("carrier") for e in reversed(order.events)
+                 if e.type == "carrier_selected"), None)
+            order.carrier = assessed.get("carrier") or chosen_name or order.carrier
             add_event(order, "dropi_created", "dropi", {"dropi_id": result.dropi_id})
             apply_shipment(
                 order, result.status or "PENDIENTE", dropi_id=result.dropi_id, source="dropi"
@@ -938,6 +1103,7 @@ class WorkerSettings:
     functions = [
         process_new_order,
         revalidate_order,
+        revalidate_waiting,
         send_confirmation,
         send_missing_info,
         remind_confirmation,
@@ -949,6 +1115,8 @@ class WorkerSettings:
         send_auto_notice,
         sync_statuses,
         dropi_keepalive,
+        follow_up_notices,
+        check_health,
     ]
     # 08:00 and 19:30 Bogotá (UTC-5, no daylight saving) = 13:00 and 00:30 UTC.
     cron_jobs = [
@@ -956,8 +1124,11 @@ class WorkerSettings:
         cron(sweep_shipments, name="sweep_evening", hour=0, minute=30),
         cron(push_attention, name="push_attention", second=0),
         cron(dispatch_confirmed, name="dispatch_confirmed", second=30),
+        cron(revalidate_waiting, name="revalidate_waiting", minute=5, second=40),
         cron(sync_statuses, name="sync_statuses", minute={0, 15, 30, 45}, second=10),
         cron(dropi_keepalive, name="dropi_keepalive", minute=set(range(0, 60, 5)), second=20),
+        cron(follow_up_notices, name="follow_up_notices", minute=20, second=50),
+        cron(check_health, name="check_health", minute={0, 10, 20, 30, 40, 50}, second=5),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     max_tries = 5

@@ -7,11 +7,16 @@ The sweep runs twice a day (08:00 and 19:30 Bogotá) and on demand from the pane
 report with: incidents (novedad), stalled shipments, orders waiting for their guide, orders being
 returned, orders waiting at the carrier office, wallet balance. Customers with an order at the
 office get up to 3 reminders (day 0, 2 and 4).
+`run_followups` (hourly worker job) chases incident and office orders whose customer ignores the
+notice: it re-sends the same template 24 h after it (once per notice, 2 per order and status
+family) and pushes the owner at 48 h (once per notice). Customer sends need `sync_auto_notices`;
+the owner push does not. Any customer reply after the notice stops it.
 Invariants:
 - Only reads Dropi; it never creates or cancels Dropi orders.
 - Without a configured Dropi the report is returned empty (`configured: false`).
 - The wallet balance is None with the MCP (it has no wallet tool), so no balance alert.
-Tests: tests/test_sweep.py, tests/test_dropi_sync.py, tests/test_reminders.py
+Tests: tests/test_sweep.py, tests/test_dropi_sync.py, tests/test_reminders.py,
+tests/test_followups.py
 """
 
 import logging
@@ -26,9 +31,17 @@ from app.config import Settings, get_settings
 from app.models import Message, MessageDirection, Order, OrderStatus
 from app.services.dropi import DropiClient
 from app.services.dropi_status import normalize
-from app.services.novelty import WAIT_REMINDER_HOURS, novelty_action
+from app.services.notices import NoticeError, send_notice
+from app.services.novelty import (
+    ESCALATE_HOURS,
+    MAX_AUTO_RESENDS,
+    NOVELTY_TEMPLATES,
+    WAIT_REMINDER_HOURS,
+    novelty_action,
+)
 from app.services.orders import add_event
-from app.services.shipments import apply_shipment
+from app.services.push import send_push
+from app.services.shipments import OFFICE_TEMPLATE, apply_shipment
 from app.services.templates import OFFICE, get_template
 from app.services.whatsapp import WhatsAppClient, WhatsAppError
 
@@ -258,3 +271,110 @@ async def run_sweep(
         report["wallet"] = {"balance": balance, "low": balance < settings.wallet_min_balance}
     await session.commit()
     return report
+
+
+def _followup_family(status: OrderStatus) -> tuple[str, ...] | None:
+    if status == OrderStatus.INCIDENT:
+        return NOVELTY_TEMPLATES
+    if status == OrderStatus.AT_OFFICE:
+        return (OFFICE_TEMPLATE,)
+    return None
+
+
+def _anchor(order: Order, family: tuple[str, ...]) -> tuple[int, Any] | None:
+    """(index, event) of the last notice of the family that was not an automatic re-send."""
+    for i in range(len(order.events) - 1, -1, -1):
+        e = order.events[i]
+        if (
+            e.type == "notice_sent"
+            and e.data.get("template") in family
+            and not e.data.get("followup")
+        ):
+            return i, e
+    return None
+
+
+async def run_followups(
+    session: AsyncSession,
+    settings: Settings,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Chase incident / at-office orders whose customer has not answered the last notice.
+
+    After WAIT_REMINDER_HOURS the same template is re-sent once (needs sync_auto_notices; at most
+    MAX_AUTO_RESENDS per order and status family); after ESCALATE_HOURS the owner gets one push
+    per notice, flag or not. A customer reply after the notice ends the follow-up. Events
+    `followup_resent` / `followup_alert` (with the notice time) make reruns harmless.
+    """
+    now = now or datetime.now(UTC)
+    done = {"resent": 0, "alerts": 0}
+    query = (
+        select(Order)
+        .where(Order.status.in_((OrderStatus.INCIDENT, OrderStatus.AT_OFFICE)))
+        .order_by(Order.id)
+        .options(selectinload(Order.events))
+    )
+    for order in (await session.execute(query)).scalars():
+        family = _followup_family(order.status)
+        found = _anchor(order, family) if family else None
+        if not family or found is None:
+            continue
+        index, notice = found
+        if any(e.type == "customer_reply" for e in order.events[index + 1:]):
+            continue  # answered (yes, no, office, anything): a person decides from here
+        noticed_at = _aware(notice.created_at) if notice.created_at else now
+        hours = (now - noticed_at).total_seconds() / 3600
+        key = noticed_at.isoformat()
+        marks = [e for e in order.events[index + 1:] if e.data.get("notice_at") == key]
+        resent = any(e.type == "followup_resent" for e in marks)
+        failed = any(e.type == "followup_failed" for e in marks)
+        total = sum(1 for e in order.events if e.type == "followup_resent"
+                    and e.data.get("template") in family)
+        if (
+            hours >= WAIT_REMINDER_HOURS
+            and settings.sync_auto_notices
+            and not resent and not failed
+            and total < MAX_AUTO_RESENDS
+            and order.phone
+            and not _contacted_since(order, now - timedelta(hours=WAIT_REMINDER_HOURS))
+        ):
+            template = notice.data["template"]
+            reason = notice.data.get("reason") or "la transportadora reportó una novedad"
+            try:
+                await send_notice(session, settings, order, template, reason, "system")
+            except NoticeError as exc:
+                add_event(order, "followup_failed", "system",
+                          {"notice_at": key, "template": template, "error": exc.detail})
+            else:
+                sent = order.events[-1]
+                sent.data = {**sent.data, "followup": True}
+                sent.created_at = now
+                add_event(order, "followup_resent", "system",
+                          {"notice_at": key, "template": template, "n": total + 1})
+                order.events[-1].created_at = now
+                done["resent"] += 1
+        if hours >= ESCALATE_HOURS and not any(
+            e.type == "followup_alert" and e.data.get("notice_at") == key for e in order.events
+        ):
+            what = "la novedad" if order.status == OrderStatus.INCIDENT else "el aviso de oficina"
+            body = (
+                f"{order.shopify_name} {order.customer_name}: {ESCALATE_HOURS} h sin responder "
+                f"{what}, llámala al {order.phone or 'sin teléfono'}"
+            )
+            payload = {"title": "Cliente sin responder", "body": body[:140],
+                       "url": f"/pedidos?id={order.id}"}
+            delivered = await send_push(session, settings, payload)
+            add_event(order, "followup_alert", "system",
+                      {"notice_at": key, "stage": ESCALATE_HOURS, "to": delivered})
+            order.events[-1].created_at = now
+            done["alerts"] += 1
+    await session.commit()
+    return done
+
+
+def _contacted_since(order: Order, since: datetime) -> bool:
+    """An office reminder (a notice outside notice_sent) already went out after `since`."""
+    return any(
+        e.type == "office_reminder" and e.created_at and _aware(e.created_at) >= since
+        for e in order.events
+    )

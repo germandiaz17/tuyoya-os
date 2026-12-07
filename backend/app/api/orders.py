@@ -73,6 +73,10 @@ class OrderOut(BaseModel):
     dropi_status: str | None = None
     products: list[ProductLineOut] = []
     novelty_action: dict | None = None
+    traffic: Literal["green", "yellow", "red"] | None = None
+    traffic_reason: str = ""
+    margin: int | None = None
+    expected_profit: int | None = None
     created_at: datetime
 
 
@@ -89,19 +93,23 @@ class OrderDetailOut(OrderOut):
 )
 async def list_orders(
     status: OrderStatus | None = None,
+    traffic: Literal["green", "yellow", "red"] | None = None,
     limit: int = 50,
     session: AsyncSession = Depends(get_session),
 ) -> list[Order]:
-    """Newest first, optionally filtered by status. limit is capped at 200."""
-    query = (
-        select(Order)
-        .options(selectinload(Order.events))
-        .order_by(Order.id.desc())
-        .limit(min(limit, 200))
-    )
+    """Newest first, optionally filtered by status and traffic light. limit is capped at 200.
+
+    The traffic light is computed from each order's events, so it filters in Python: `limit`
+    counts the orders that match, not the ones scanned.
+    """
+    query = select(Order).options(selectinload(Order.events)).order_by(Order.id.desc())
     if status:
         query = query.where(Order.status == status)
-    return list((await session.execute(query)).scalars())
+    cap = min(limit, 200)
+    if traffic is None:
+        return list((await session.execute(query.limit(cap))).scalars())
+    rows = (await session.execute(query)).scalars()
+    return [o for o in rows if o.traffic == traffic][:cap]
 
 
 ATTENTION = (OrderStatus.EXCEPTION, OrderStatus.INCIDENT, OrderStatus.NEEDS_INFO)
@@ -133,6 +141,7 @@ class SummaryOut(BaseModel):
     """Order counts per status and the orders that need a human."""
     counts: dict[str, int]
     attention: list[OrderOut]  # orders that need a human decision, oldest first
+    traffic_counts: dict[str, int] = {}  # open orders per traffic light (green/yellow/red)
 
 
 @router.get(
@@ -188,9 +197,25 @@ async def summary(session: AsyncSession = Depends(get_session)) -> SummaryOut:
     found = [*found, *replied, *to_confirm]
     # exceptions first, then novedades and shipping orders where the customer answered
     attention = sorted(found, key=lambda o: PRIORITY.get(o.status, 1))[:100]
+    open_orders = (
+        (
+            await session.execute(
+                select(Order)
+                .where(Order.status.not_in(FINAL))
+                .options(selectinload(Order.events))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    lights = {"green": 0, "yellow": 0, "red": 0}
+    for order in open_orders:
+        if order.traffic in lights:
+            lights[order.traffic] += 1
     return SummaryOut(
         counts={status.value: n for status, n in rows},
         attention=[OrderOut.model_validate(o) for o in attention],
+        traffic_counts=lights,
     )
 
 
@@ -363,6 +388,51 @@ async def order_action(
     if enqueue:
         job_id = f"send_confirmation:{order.id}:o{len(order.events)}"
         await queue.enqueue("send_confirmation", order.id, job_id=job_id)
+    return order
+
+
+def failed_in_dropi(order: Order) -> bool:
+    """True if the last thing that went wrong was a Dropi creation failure: a
+    `dropi_create_failed` event after the last time the order was confirmed."""
+    last_failed = last_confirmed = -1
+    for index, event in enumerate(order.events):
+        if event.type == "dropi_create_failed":
+            last_failed = index
+        elif event.type == "status_changed" and (event.data or {}).get("to") == "confirmed":
+            last_confirmed = index
+    return last_failed > last_confirmed
+
+
+@router.post(
+    "/{order_id}/retry-dropi",
+    response_model=OrderDetailOut,
+    summary="Retry creating the order in Dropi",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "Order not found"},
+        409: {"description": "Order is not an exception from a Dropi failure, or already in Dropi"},
+    },
+)
+async def retry_dropi(order_id: int, session: AsyncSession = Depends(get_session)) -> Order:
+    """Put an order that Dropi refused back to confirmed so the worker creates it again.
+
+    Only from exception, only without a Dropi id and only after a `dropi_create_failed`.
+    Confirming resets the worker's retry count; the worker's dispatch picks the order up within
+    a minute (it first asks Dropi whether the order already exists, so nothing is duplicated).
+    """
+    query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
+    order = (await session.execute(query)).scalar_one_or_none()
+    if order is None:
+        raise HTTPException(status_code=404, detail="order not found")
+    if order.dropi_order_id:
+        raise HTTPException(status_code=409, detail="el pedido ya existe en Dropi")
+    if order.status != OrderStatus.EXCEPTION or not failed_in_dropi(order):
+        raise HTTPException(
+            status_code=409, detail="solo se reintenta un pedido en excepción por fallo en Dropi"
+        )
+    set_status(order, OrderStatus.CONFIRMED, "reintento en Dropi pedido por el dueño", "owner")
+    add_event(order, "owner_action", "owner", {"action": "retry_dropi", "note": ""})
+    await session.commit()
     return order
 
 

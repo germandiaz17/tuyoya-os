@@ -4,7 +4,7 @@
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Angular](https://img.shields.io/badge/frontend-Angular-dd0031)
-![Tests](https://img.shields.io/badge/tests-679%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-770%20passing-brightgreen)
 
 Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: recibe el pedido de Shopify, lo valida, pide la confirmación al cliente por WhatsApp, lo crea (o lo encuentra) en Dropi mediante el **MCP de Dropi** y sigue el envío hasta la entrega.
 
@@ -13,8 +13,8 @@ Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: re
 - **What it is:** TuyOS automates the cash-on-delivery flow of a Colombian dropshipping store: Shopify order, validation rules, WhatsApp confirmation, Dropi order, shipment tracking and customer notices, with an Angular PWA panel for the owner.
 - **Try it in two commands** (no credentials needed; WhatsApp, Shopify and Dropi writes are simulated):
   `cp .env.demo.example .env` then `docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build`. Open http://localhost:8081, password `demo`, menu "Demo".
-- **Dropi MCP tools:** <!-- metric:dropi_tools_production -->8<!-- /metric --> tools in the production flow (`list_orders`, `get_order`, `create_order`, `quote_shipping`, `search_cities`, `list_departments`, `list_carriers`, `get_customer_fingerprint_profile`); `list_statuses` offline; `list_products` and `list_categories` only in the simulator. See [section 3](#3-herramientas-del-mcp-de-dropi-que-usa-tuyos).
-- **Tests:** <!-- metric:tests_collected -->679<!-- /metric --> backend cases (<!-- metric:classifier_cases -->188<!-- /metric --> of them walk every real Dropi status text), no network or secrets needed. <!-- metric:frontend_spec_files -->0<!-- /metric --> frontend tests. The PWA is installable with Web Push but has no offline cache.
+- **Dropi MCP tools:** <!-- metric:dropi_tools_production -->9<!-- /metric --> tools in the production flow (`list_orders`, `get_order`, `create_order`, `quote_shipping`, `search_cities`, `list_departments`, `list_carriers`, `get_customer_fingerprint_profile`); `list_statuses` offline; `list_products` and `list_categories` only in the simulator. See [section 3](#3-herramientas-del-mcp-de-dropi-que-usa-tuyos).
+- **Tests:** <!-- metric:tests_collected -->770<!-- /metric --> backend cases (<!-- metric:classifier_cases -->188<!-- /metric --> of them walk every real Dropi status text), no network or secrets needed. <!-- metric:frontend_spec_files -->0<!-- /metric --> frontend tests. The PWA is installable with Web Push but has no offline cache.
 - **What is still missing from the MCP:** confirming an order, solving novelties, opening support cases, structured novelty data and descriptive errors. See [section 10](#10-herramientas-que-le-faltan-al-mcp-de-dropi).
 - The code and identifiers are in English; the panel and the customer messages are in Spanish (Colombia).
 
@@ -25,9 +25,10 @@ Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: re
 ## Resumen ejecutivo
 
 - **Qué es:** un centro de operaciones para tiendas de dropshipping contraentrega en Colombia. Recibe el pedido de Shopify, lo valida, pide la confirmación por WhatsApp, lo crea (o encuentra) en Dropi y sigue el envío hasta la entrega.
-- **Uso del MCP de Dropi:** <!-- metric:dropi_tools_production -->8<!-- /metric --> herramientas en el flujo de producción, con OAuth 2.1 (PKCE) y una traza `tool_call` en el historial del pedido para el despacho, la lectura de estados y el asistente.
+- **Uso del MCP de Dropi:** <!-- metric:dropi_tools_production -->9<!-- /metric --> herramientas en el flujo de producción, con OAuth 2.1 (PKCE) y una traza `tool_call` en el historial del pedido para el despacho, la lectura de estados y el asistente.
+- **Semáforo de rentabilidad:** cada pedido se evalúa (perfil del comprador, flete más barato entre transportadoras, costo del producto) y queda verde (pasa solo), amarillo (necesita al asistente o una persona) o rojo (no conviene despachar). Se ve en cada pedido y se filtra en todas las tablas; todos los pedidos reciben mensaje igual.
 - **Protege el margen:** revisa el riesgo de devolución (R3, R4 y R6, con datos de Dropi) para decidir si se despacha, sin dejar de escribirle al cliente, y busca el pedido en Dropi antes de crearlo, porque la app de Shopify puede haberlo subido ya.
-- **Verificable:** <!-- metric:tests_collected -->679<!-- /metric --> casos de prueba del backend sin red ni secretos, una demo completa en dos comandos y documentos cuyas rutas, símbolos y números se comprueban con un script.
+- **Verificable:** <!-- metric:tests_collected -->770<!-- /metric --> casos de prueba del backend sin red ni secretos, una demo completa en dos comandos y documentos cuyas rutas, símbolos y números se comprueban con un script.
 - **Límites declarados:** sin tests de frontend, PWA sin caché offline, confirmar en Dropi y resolver novedades siguen siendo pasos manuales (el MCP no tiene esas herramientas). Detalle en [EVALUATION.md](EVALUATION.md#7-limitaciones).
 
 ## Por qué es técnicamente difícil
@@ -80,7 +81,7 @@ Detalle de componentes, ciclo de estados y manejo de errores en [docs/ARCHITECTU
 
 ## 3. Herramientas del MCP de Dropi que usa TuyOS
 
-Servidor: `https://mcp.dropi.co/mcp` (streamable HTTP, OAuth). De las <!-- metric:dropi_tools_referenced -->11<!-- /metric --> herramientas que aparecen en el código, <!-- metric:dropi_tools_production -->8<!-- /metric --> están en el flujo de producción.
+Servidor: `https://mcp.dropi.co/mcp` (streamable HTTP, OAuth). De las <!-- metric:dropi_tools_referenced -->11<!-- /metric --> herramientas que aparecen en el código, <!-- metric:dropi_tools_production -->9<!-- /metric --> están en el flujo de producción.
 
 | Herramienta | Dónde | Para qué |
 |---|---|---|
@@ -230,7 +231,7 @@ cd backend && python -m venv .venv && . .venv/bin/activate && pip install -e ".[
 cd frontend && npm ci && npx ng build
 ```
 
-Las pruebas del backend (<!-- metric:tests_collected -->679<!-- /metric --> casos, <!-- metric:classifier_cases -->188<!-- /metric --> de ellos del clasificador de estados) corren sin red ni secretos: base SQLite en memoria y un conector MCP falso. El frontend no tiene pruebas automáticas (<!-- metric:frontend_spec_files -->0<!-- /metric -->); solo se comprueba que compila. Detalle en [docs/TESTING.md](docs/TESTING.md).
+Las pruebas del backend (<!-- metric:tests_collected -->770<!-- /metric --> casos, <!-- metric:classifier_cases -->188<!-- /metric --> de ellos del clasificador de estados) corren sin red ni secretos: base SQLite en memoria y un conector MCP falso. El frontend no tiene pruebas automáticas (<!-- metric:frontend_spec_files -->0<!-- /metric -->); solo se comprueba que compila. Detalle en [docs/TESTING.md](docs/TESTING.md).
 
 ## 9. Errores de Dropi y caída de la sesión
 

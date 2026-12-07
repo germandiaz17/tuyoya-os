@@ -12,6 +12,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { Api, NoticeTemplate, Order, OrderAction, OrderDetail, OrderEvent } from '../api';
 import { Icon } from '../icon';
 import { ToolTrace } from '../tool-trace';
+import { TrafficDot, TrafficFilter, TrafficFilterValue, asTraffic, byTraffic, copSigned } from '../traffic';
 import { GROUPS, STATUS_LABEL, dropiNote, noveltyLine, ago, copy, fullDate, groupOf, guide, money, nextStep, phone, properName, tone } from '../ui';
 import { productLabel, productName } from '../ui';
 
@@ -36,7 +37,7 @@ interface Step { title: string; when: string; bad: boolean; }
 
 @Component({
   selector: 'app-orders',
-  imports: [DatePipe, FormsModule, Icon, ToolTrace],
+  imports: [DatePipe, FormsModule, Icon, ToolTrace, TrafficDot, TrafficFilter],
   styles: [`
     :host { display: block; }
     .workspace { min-height: 100vh; }
@@ -46,6 +47,7 @@ interface Step { title: string; when: string; bad: boolean; }
     .toolbar .search { flex: 1 1 240px; }
     .prod { display: block; flex: 0 1 220px; min-width: 160px; }
     .prod select { height: 34px; min-height: 34px; padding: 0 8px; }
+    .profit { margin: 0; font-size: 13px; }
     .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
     .tbl .c-prod { max-width: 220px; }
     .tbl .prod-name { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
@@ -116,6 +118,7 @@ interface Step { title: string; when: string; bad: boolean; }
                 @for (p of products(); track p.name) { <option [value]="p.name">{{ p.name }} · {{ p.n }}</option> }
               </select>
             </label>
+            <app-traffic-filter [value]="traffic()" (valueChange)="setTraffic($event)" [counts]="trafficCounts()" />
             <div class="seg" role="group" aria-label="Filtrar por grupo">
               <button type="button" [class.on]="filter() === ''" (click)="setFilter('')">Todos <span class="n">{{ byProduct().length }}</span></button>
               @for (g of groups; track g.key) {
@@ -140,7 +143,7 @@ interface Step { title: string; when: string; bad: boolean; }
                 <thead>
                   <tr>
                     <th>Pedido</th><th>Cliente</th><th class="h-prod">Producto</th><th class="num c-uds h-uds">Uds</th><th class="num h-tot">Total</th>
-                    <th>Estado</th><th class="h-car">Transportadora</th><th class="h-upd">Actualizado</th>
+                    <th>Estado</th><th>Semáforo</th><th class="h-car">Transportadora</th><th class="h-upd">Actualizado</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -155,6 +158,7 @@ interface Step { title: string; when: string; bad: boolean; }
                       <td class="num c-uds">{{ o.quantity }}</td>
                       <td class="num mono c-tot">{{ money(o.total) }}</td>
                       <td><span class="pill t-{{ tone(o.status) }}">{{ label(o.status) }}</span>@if (dnote(o)) {<br><span class="sub">{{ dnote(o) }}</span>}@if (nline(o)) {<br><span class="sub">{{ nline(o) }}</span>}</td>
+                      <td class="c-tr"><app-traffic [level]="o.traffic" [reason]="o.traffic_reason" /></td>
                       <td class="c-car">{{ o.carrier || '—' }}</td>
                       <td class="c-upd sub" [title]="fullDate(o.created_at)">{{ ago(o.created_at) }}</td>
                     </tr>
@@ -197,6 +201,19 @@ interface Step { title: string; when: string; bad: boolean; }
                   </div>
                 </section>
               }
+
+              <section class="card" aria-label="Semáforo de rentabilidad">
+                <h3 class="section-label">Semáforo</h3>
+                <app-traffic [level]="d.traffic" [reason]="d.traffic_reason" />
+                @if (asTraffic(d.traffic) && d.traffic_reason) { <p class="sub">{{ d.traffic_reason }}</p> }
+                @if (d.margin != null || d.expected_profit != null) {
+                  <p class="profit">
+                    @if (d.margin != null) { <span>Ganancia si se entrega <b class="mono" [class.err]="d.margin < 0">{{ cop(d.margin) }}</b></span> }
+                    @if (d.margin != null && d.expected_profit != null) { · }
+                    @if (d.expected_profit != null) { <span>esperada <b class="mono" [class.err]="d.expected_profit < 0">{{ cop(d.expected_profit) }}</b></span> }
+                  </p>
+                }
+              </section>
 
               @if (msg()) { <p class="toast" [class.err]="isErr()" role="status">{{ msg() }}</p> }
 
@@ -257,6 +274,14 @@ interface Step { title: string; when: string; bad: boolean; }
                 </section>
               }
 
+              @if (canRetryDropi(d)) {
+                <section class="card">
+                  <h3 class="section-label">Dropi no creó el pedido</h3>
+                  <p class="sub xs">Revisa el detalle en el historial MCP, corrige los datos si hace falta y reintenta. TuyOS vuelve a preguntar a Dropi antes de crear, así que no se duplica.</p>
+                  <button class="primary" (click)="retryDropi()" [disabled]="saving()"><app-icon name="send" [size]="16" />Reintentar en Dropi</button>
+                </section>
+              }
+
               <section class="card" id="avisar">
                 <h3 class="section-label">Avisar al cliente</h3>
                 <p class="sub xs">Plantillas aprobadas: llegan aunque hayan pasado 24 h sin que el cliente escriba.</p>
@@ -283,9 +308,9 @@ interface Step { title: string; when: string; bad: boolean; }
               </details>
 
               @if (hasTools(d)) {
-                <section class="block" aria-label="Actividad de TuyOS">
-                  <h3 class="section-label">Actividad de TuyOS</h3>
-                  <app-tool-trace [events]="d.events" />
+                <section class="block" aria-label="Historial MCP">
+                  <h3 class="section-label">Historial MCP</h3>
+                  <app-tool-trace [events]="d.events" [full]="true" />
                 </section>
               }
 
@@ -319,12 +344,15 @@ export class Orders implements OnInit, OnDestroy {
   protected fullDate = fullDate;
   protected properName = properName;
   protected groups = GROUPS;
+  protected asTraffic = asTraffic;
+  protected cop = copSigned;
   protected skeletons = [1, 2, 3, 4, 5, 6, 7, 8];
 
   all = signal<Order[]>([]);
   loaded = signal(false);
   detail = signal<OrderDetail | null>(null);
   filter = signal('');
+  traffic = signal<TrafficFilterValue>('');
   query = signal('');
   saving = signal(false);
   msg = signal('');
@@ -356,6 +384,11 @@ export class Orders implements OnInit, OnDestroy {
     const p = this.product();
     return p ? this.all().filter((o) => (o.products ?? []).some((x) => productName(x.title) === p)) : this.all();
   });
+  trafficCounts = computed(() => {
+    const out: Record<string, number> = { green: 0, yellow: 0, red: 0 };
+    for (const o of this.byProduct()) if (o.traffic) out[o.traffic]++;
+    return out;
+  });
   counts = computed(() => {
     const out: Record<string, number> = {};
     for (const g of GROUPS) out[g.key] = this.byProduct().filter((o) => g.statuses.includes(o.status)).length;
@@ -364,7 +397,7 @@ export class Orders implements OnInit, OnDestroy {
   orders = computed(() => {
     const f = this.filter();
     const g = f.startsWith('g:') ? groupOf(f.slice(2)) : undefined;
-    let list = g ? this.byProduct().filter((o) => g.statuses.includes(o.status)) : this.byProduct();
+    let list = byTraffic(g ? this.byProduct().filter((o) => g.statuses.includes(o.status)) : this.byProduct(), this.traffic());
     const q = this.query().trim();
     if (q) {
       const text = norm(q);
@@ -407,6 +440,7 @@ export class Orders implements OnInit, OnDestroy {
     this.route.queryParamMap.subscribe((q) => {
       if (q.get('status') !== null) this.filter.set(q.get('status') ?? '');
       this.product.set(q.get('product') ?? '');
+      this.traffic.set(asTraffic(q.get('traffic')) ?? '');
       const id = Number(q.get('id'));
       if (id && id !== this.detail()?.id) this.fetch(id);
       if (!id) this.detail.set(null);
@@ -420,7 +454,17 @@ export class Orders implements OnInit, OnDestroy {
   dnote = dropiNote;
   nline = noveltyLine;
   label(s: string) { return STATUS_LABEL[s] ?? s; }
-  hasTools(d: OrderDetail) { return d.events.some((e) => e.type === 'tool_call'); }
+  hasTools(d: OrderDetail) { return d.events.some((e) => e.type === 'tool_call' || e.type === 'dropi_create_failed' || e.type === 'dropi_create_retry'); }
+  /** Exception after a Dropi creation failure (since the last confirmation) and not in Dropi yet. */
+  canRetryDropi(d: OrderDetail) {
+    if (d.status !== 'exception' || d.dropi_order_id) return false;
+    let failed = -1, confirmed = -1;
+    d.events.forEach((e, i) => {
+      if (e.type === 'dropi_create_failed') failed = i;
+      else if (e.type === 'status_changed' && (e.data as Record<string, unknown>)['to'] === 'confirmed') confirmed = i;
+    });
+    return failed > confirmed;
+  }
   isBad(s: string) { return BAD.includes(s); }
   preDispatch(s: string) { return PRE_DISPATCH.includes(s); }
   needsEdit(s: string) { return s === 'needs_info' || s === 'exception'; }
@@ -436,6 +480,10 @@ export class Orders implements OnInit, OnDestroy {
   setProduct(v: string) {
     this.product.set(v);
     this.router.navigate([], { queryParams: { product: v || null }, queryParamsHandling: 'merge', replaceUrl: true });
+  }
+  setTraffic(v: TrafficFilterValue) {
+    this.traffic.set(v);
+    this.router.navigate([], { queryParams: { traffic: v || null }, queryParamsHandling: 'merge', replaceUrl: true });
   }
   setFilter(v: string) {
     this.filter.set(v);
@@ -519,6 +567,17 @@ export class Orders implements OnInit, OnDestroy {
     });
   }
 
+  retryDropi() {
+    const d = this.detail();
+    if (!d) return;
+    if (!window.confirm('¿Reintentar la creación de este pedido en Dropi?')) return;
+    this.saving.set(true);
+    this.api.retryDropi(d.id).subscribe({
+      next: (n) => this.done(n, 'Reintento en curso: se crea en Dropi en menos de un minuto'),
+      error: (e) => this.fail(e, 'No se pudo reintentar'),
+    });
+  }
+
   sendNotice() {
     const d = this.detail();
     const t = this.current();
@@ -545,7 +604,7 @@ export class Orders implements OnInit, OnDestroy {
       case 'missing_data': return `Faltan: ${(x['fields'] as string[]).join(', ')}`;
       case 'missing_data_requested': return `Se pidió al cliente: ${(x['fields'] as string[]).join(', ')}`;
       case 'edited': return 'Datos editados: ' + Object.keys(x['changes']).map((k) => LABEL[k] ?? k).join(', ');
-      case 'owner_action': return `Acción tuya: ${x['action']}${x['note'] ? ' (' + x['note'] + ')' : ''}`;
+      case 'owner_action': return `Acción tuya: ${x['action'] === 'retry_dropi' ? 'reintentar en Dropi' : x['action']}${x['note'] ? ' (' + x['note'] + ')' : ''}`;
       case 'dropi_status': return `Dropi: ${x['status']}`;
       case 'office_reminder': return `Recordatorio de recogida ${x['n']} enviado`;
       case 'reminder_sent': return `Recordatorio ${x['step']} enviado`;

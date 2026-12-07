@@ -14,6 +14,7 @@ from app.config import Settings, get_settings
 from app.db import get_session
 from app.services.alerts import clear_alert, list_alerts
 from app.services.dropi_mcp import DropiMcpSession
+from app.services.health import check_integrations
 from app.services.mcp_oauth import McpOAuth, McpOAuthError, fixed_session
 
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
@@ -126,6 +127,20 @@ async def integration_alerts(
         if not getattr(active_dropi_mcp(), "real_connected", False):
             return []  # simulated Dropi cannot fail
     return await list_alerts(session)
+
+
+@router.get(
+    "/health",
+    dependencies=[Depends(require_auth)],
+    summary="Health of each integration",
+    responses={401: {"description": "Missing, invalid or expired panel token"}},
+)
+async def integrations_health(
+    session: AsyncSession = Depends(get_session), settings: Settings = Depends(get_settings)
+) -> list[dict[str, Any]]:
+    """Status (ok | warn | down), a short Spanish detail and check time for Dropi MCP,
+    WhatsApp, Anthropic and Shopify, from what TuyOS already recorded (no external calls)."""
+    return await check_integrations(session, settings)
 
 
 def _demo_entries(entries: list[dict[str, Any]]) -> None:

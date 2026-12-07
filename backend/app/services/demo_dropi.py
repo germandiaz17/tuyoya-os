@@ -53,6 +53,10 @@ CATALOG: dict[int, tuple[str, int]] = {
     1893918: ("OLLA FREIDORA DE AIRE 4.5 L", 189900),
 }
 
+# What Dropi would charge the dropshipper per unit (list_products `sale_price`), not the retail
+# price: the traffic light needs it to compute the profit.
+DEMO_COST: dict[int, int] = {2106565: 13500, 2133430: 38000, 1893918: 62000}
+
 # (id, name)
 DEPARTMENTS: list[tuple[int, str]] = [
     (1, "ANTIOQUIA"),
@@ -690,7 +694,7 @@ class DemoMcpSession:
                 "city": city[2],
                 "state": str(args.get("state") or ""),
                 "products": products,
-                "shop_order_number": str(args.get("shop_order_number") or ""),
+                "shop_order_number": _shop_number(args),
             },
             "PENDIENTE",
         )
@@ -755,7 +759,8 @@ class DemoMcpSession:
         return _Sim(text, f"{len(rows)} transportadoras")
 
     async def _tool_list_products(self, args: dict[str, Any]) -> _Sim:
-        rows = [[pid, name, price, 100] for pid, (name, price) in CATALOG.items()]
+        rows = [[pid, name, DEMO_COST.get(pid, price // 5), 100]
+                for pid, (name, price) in CATALOG.items()]
         text = f"{_table('items', ['id', 'name', 'sale_price', 'stock'], rows)}\ncount: {len(rows)}"
         return _Sim(text, f"{len(rows)} productos en el catálogo")
 
@@ -799,3 +804,12 @@ class DemoDropi(McpDropi):
 
     async def wallet_balance(self) -> int | None:
         return 184500
+
+
+def _shop_number(args: dict) -> str:
+    """The Shopify number of a create_order call: its field, else the one in the notes
+    ("Pedido Shopify 1146 - TuyOS" -> "#1146"), which is how TuyOS sends it now."""
+    if args.get("shop_order_number"):
+        return str(args["shop_order_number"])
+    found = re.search(r"Pedido Shopify #?(\S+)", str(args.get("notes") or ""))
+    return f"#{found.group(1)}" if found else ""

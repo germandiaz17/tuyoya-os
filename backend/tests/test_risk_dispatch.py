@@ -122,13 +122,29 @@ async def test_office_pickup_accepts_a_misspelled_carrier(session_factory):
     assert verdict.ok and verdict.data["carrier_id"] == 3
 
 
-async def test_office_pickup_without_a_carrier_waits_for_the_owner(session_factory):
+async def test_office_pickup_without_a_carrier_uses_the_cheapest_with_its_own_branch(
+    session_factory,
+):
+    """Dropi marks a carrier that reships to the town ("REEXPEDIDO"): it has no office there."""
+    quotes = [
+        CarrierQuote("ENVIA", 15000, 2, trajectory="REEXPEDIDO"),
+        CarrierQuote("COORDINADORA", 21730, 5),
+        CarrierQuote("INTERRAPIDISIMO", 23470, 3),
+        CarrierQuote("TCC", 18000, 10, trajectory="OTRAS POBLACIONES"),
+    ]
     order = await office_order(session_factory, "Recoger en oficina del pueblo")
-    verdict = await assess(order, FakeDropi(QUOTES), settings())
-    assert not verdict.ok
+    verdict = await assess(order, FakeDropi(quotes), settings())
+    assert verdict.ok and verdict.data["carrier"] == "COORDINADORA"
+    assert verdict.level == "yellow" and "sede propia" in verdict.note
+
+
+async def test_office_pickup_where_no_carrier_has_a_branch_waits_for_the_owner(session_factory):
+    quotes = [CarrierQuote("ENVIA", 15000, 2, trajectory="REEXPEDIDO")]
+    order = await office_order(session_factory, "Recoger en oficina del pueblo")
+    verdict = await assess(order, FakeDropi(quotes), settings())
+    assert not verdict.ok and verdict.level == "yellow"
     assert verdict.reason.startswith("recogida en oficina sin transportadora")
-    assert "COORDINADORA" in verdict.reason and "ENVIA" in verdict.reason
-    assert verdict.data["carrier"] == "COORDINADORA"  # the fallback if the owner releases it
+    assert "ENVIA" in verdict.reason
 
 
 async def test_home_delivery_ignores_a_carrier_word_elsewhere(session_factory):
@@ -165,7 +181,18 @@ async def test_r3_return_probability(session_factory):
     assert not verdict.ok and verdict.reason.startswith("R3")
     unknown = FakeDropi(fingerprint=Fingerprint(0, 0, "Sin registro"))
     assert (await assess(order, unknown, settings())).ok  # no data is not a bad buyer
-    assert (await assess(order, FakeDropi(fingerprint=Fingerprint(5, 50)), settings())).ok
+    assert (await assess(order, FakeDropi(fingerprint=Fingerprint(60, 30)), settings())).ok
+
+
+async def test_buyer_that_returns_more_than_receives_is_red(session_factory):
+    """Owner's profile rule: returns must not outnumber deliveries, even under the R3 limit."""
+    order = await load(session_factory, await make_order(session_factory))
+    risky = FakeDropi(fingerprint=Fingerprint(30, 50, "Probable"))
+    verdict = await assess(order, risky, settings())
+    assert not verdict.ok and verdict.level == "red"
+    assert verdict.reason.startswith("R3: devuelve más de lo que recibe")
+    even = await assess(order, FakeDropi(fingerprint=Fingerprint(50, 50)), settings())
+    assert even.ok  # equal returns and deliveries is acceptable
 
 
 async def test_r6_expensive_freight_needs_reliable_buyer(session_factory):
@@ -175,7 +202,7 @@ async def test_r6_expensive_freight_needs_reliable_buyer(session_factory):
     verdict = await assess(order, unreliable, settings())
     assert not verdict.ok and verdict.reason.startswith("R6")
     assert (await assess(order, FakeDropi(pricey, Fingerprint(50, 40)), settings())).ok
-    cheap = FakeDropi([CarrierQuote("COORD", 21730, 5)], Fingerprint(40, 60, "Probable"))
+    cheap = FakeDropi([CarrierQuote("COORD", 21730, 5)], Fingerprint(60, 40, "Probable"))
     assert (await assess(order, cheap, settings())).ok  # freight under the limit: R6 does not apply
     no_data = FakeDropi(pricey, Fingerprint(0, 0, "Sin registro"))
     assert (await assess(order, no_data, settings())).ok
@@ -324,6 +351,42 @@ async def test_rejected_goes_to_exception_with_full_detail_and_is_not_retried(
     assert len(call.data["summary"]) <= 140
     assert await worker.dispatch_confirmed({}) == 0  # EXCEPTION is not picked up again
     assert dropi.log.count("create") == 1
+
+
+async def test_core_rejected_retries_on_its_own_then_goes_to_exception(
+    session_factory, monkeypatch
+):
+    """Dropi's reasonless "core rejected" is tried again (2 and 10 min) before asking the owner."""
+    errors = [DropiRejected("Dropi no creó el pedido", "core rejected the request")] * 3
+    dropi = FakeDropi(create_errors=errors)
+    patch_worker(monkeypatch, session_factory, dropi)
+    order_id = await confirmed_order(session_factory)
+    at_time(monkeypatch, T0)
+    await worker.dispatch_confirmed({})
+    order = await load(session_factory, order_id)
+    assert order.status == OrderStatus.CONFIRMED
+    assert [e.data["attempt"] for e in events_of(order, "dropi_create_retry")] == [1]
+    at_time(monkeypatch, T0 + timedelta(minutes=3))
+    await worker.dispatch_confirmed({})
+    at_time(monkeypatch, T0 + timedelta(minutes=14))
+    await worker.dispatch_confirmed({})
+    order = await load(session_factory, order_id)
+    assert dropi.log == ["find", "create"] * 3
+    assert order.status == OrderStatus.EXCEPTION
+    [failed] = events_of(order, "dropi_create_failed")
+    assert failed.data["kind"] == "rejected" and failed.data["attempts"] == 3
+
+
+async def test_core_rejected_then_accepted_dispatches(session_factory, monkeypatch):
+    dropi = FakeDropi(create_errors=[DropiRejected("Dropi no creó", "core rejected the request")])
+    patch_worker(monkeypatch, session_factory, dropi)
+    order_id = await confirmed_order(session_factory)
+    at_time(monkeypatch, T0)
+    await worker.dispatch_confirmed({})
+    at_time(monkeypatch, T0 + timedelta(minutes=3))
+    assert await worker.dispatch_confirmed({}) == 1
+    order = await load(session_factory, order_id)
+    assert order.dropi_order_id is not None and order.status != OrderStatus.EXCEPTION
 
 
 async def test_empty_wallet_says_so_and_is_not_retried(session_factory, monkeypatch):
@@ -545,3 +608,107 @@ async def test_confirmation_with_fingerprint_error_records_r3_warning(
     order = await load(session_factory, order_id)
     [warning] = events_of(order, "risk_warning")
     assert warning.data["rule"] == "R3" and warning.data["message"].startswith("R3 sin verificar")
+
+
+# --- dispatch never leaves the carrier to Dropi ---
+
+
+async def _confirmed_unassessed(session_factory, address1=None) -> int:
+    """A confirmed order a person moved forward from needs_info/exception: no risk_assessed."""
+    order_id = await make_order(session_factory, status=OrderStatus.CONFIRMED)
+    async with session_factory() as s:
+        order = await s.get(Order, order_id)
+        order.raw = {"line_items": [{"title": "Crema Candela 300 ml", "price": "44950",
+                                     "quantity": 2}]}
+        if address1:
+            order.address1 = address1
+        await s.commit()
+    return order_id
+
+
+async def test_unassessed_confirmed_order_gets_the_cheapest_carrier(session_factory, monkeypatch):
+    dropi = FakeDropi([CarrierQuote("ENVIA", 40000, 1), CarrierQuote("COORD", 21730, 4)])
+    patch_worker(monkeypatch, session_factory, dropi)
+    order_id = await _confirmed_unassessed(session_factory)
+    assert await worker.dispatch_confirmed({}) == 1
+    assert dropi.created[0].carrier_id == 4
+    order = await load(session_factory, order_id)
+    selected = [e for e in order.events if e.type == "carrier_selected"]
+    assert len(selected) == 1 and selected[0].source == "system"
+    assert selected[0].data["carrier"] == "COORD" and selected[0].data["carrier_id"] == 4
+    assert selected[0].data["cost"] == 21730
+    assert not [e for e in order.events if e.type == "risk_assessed"]  # no fake assessment
+    assert order.carrier == "COORD"
+
+
+async def test_assessed_carrier_is_kept_without_a_new_quote(session_factory, monkeypatch):
+    dropi = FakeDropi(quote_error=DropiUnavailable("down"))
+    patch_worker(monkeypatch, session_factory, dropi)
+    order_id = await _confirmed_unassessed(session_factory)
+    async with session_factory() as s:
+        s.add(OrderEvent(order_id=order_id, type="risk_assessed", source="system",
+                         data={"ok": True, "carrier": "ENVIA", "carrier_id": 7}))
+        await s.commit()
+    assert await worker.dispatch_confirmed({}) == 1
+    assert dropi.created[0].carrier_id == 7
+    order = await load(session_factory, order_id)
+    assert not [e for e in order.events if e.type == "carrier_selected"]
+
+
+async def test_unassessed_office_pickup_uses_the_direct_carrier(session_factory, monkeypatch):
+    quotes = [
+        CarrierQuote("ENVIA", 15000, 2, trajectory="REEXPEDIDO"),
+        CarrierQuote("COORDINADORA", 21730, 5),
+        CarrierQuote("INTERRAPIDISIMO", 23470, 3),
+    ]
+    dropi = FakeDropi(quotes)
+    patch_worker(monkeypatch, session_factory, dropi)
+    await _confirmed_unassessed(session_factory, address1="Recoger en oficina del pueblo")
+    assert await worker.dispatch_confirmed({}) == 1
+    assert dropi.created[0].carrier_id == 5
+
+
+async def test_unassessed_order_without_quotes_goes_to_exception(session_factory, monkeypatch):
+    dropi = FakeDropi(quotes=[])
+    patch_worker(monkeypatch, session_factory, dropi)
+    order_id = await _confirmed_unassessed(session_factory)
+    assert await worker.dispatch_confirmed({}) == 0
+    order = await load(session_factory, order_id)
+    assert order.status == OrderStatus.EXCEPTION
+    assert order.status_reason.startswith("no se pudo elegir transportadora:")
+    assert "vuelve a confirmar" in order.status_reason
+    assert "create" not in dropi.log and dropi.created == []
+
+
+async def test_unassessed_order_with_quote_error_goes_to_exception(session_factory, monkeypatch):
+    dropi = FakeDropi(quote_error=DropiRejected("sin cobertura", "sin cobertura"))
+    patch_worker(monkeypatch, session_factory, dropi)
+    order_id = await _confirmed_unassessed(session_factory)
+    assert await worker.dispatch_confirmed({}) == 0
+    order = await load(session_factory, order_id)
+    assert order.status == OrderStatus.EXCEPTION
+    assert "no se pudo elegir transportadora" in order.status_reason
+    assert "create" not in dropi.log
+
+
+async def test_unassessed_order_waits_when_dropi_is_down_for_a_moment(session_factory, monkeypatch):
+    """A timeout while quoting is transient: the order stays confirmed and is tried next minute."""
+    dropi = FakeDropi(quote_error=DropiUnavailable("timeout"))
+    patch_worker(monkeypatch, session_factory, dropi)
+    order_id = await _confirmed_unassessed(session_factory)
+    assert await worker.dispatch_confirmed({}) == 0
+    order = await load(session_factory, order_id)
+    assert order.status == OrderStatus.CONFIRMED
+    assert "create" not in dropi.log
+
+
+async def test_office_pickup_without_direct_carrier_goes_to_exception(session_factory, monkeypatch):
+    dropi = FakeDropi([CarrierQuote("ENVIA", 15000, 2, trajectory="REEXPEDIDO")])
+    patch_worker(monkeypatch, session_factory, dropi)
+    order_id = await _confirmed_unassessed(
+        session_factory, address1="Recoger en oficina del pueblo"
+    )
+    await worker.dispatch_confirmed({})
+    order = await load(session_factory, order_id)
+    assert order.status == OrderStatus.EXCEPTION and "sede propia" in order.status_reason
+    assert dropi.created == []

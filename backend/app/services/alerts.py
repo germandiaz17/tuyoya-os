@@ -19,6 +19,8 @@ ALERT_PUSH_EVERY = timedelta(hours=6)
 TITLES = {
     "dropi": "Dropi desconectado",
     "assistant": "El asistente de WhatsApp no está respondiendo",
+    "whatsapp": "WhatsApp no está enviando mensajes",
+    "shopify": "Shopify con problemas",
     "dropi_wallet": "La wallet de Dropi no tiene saldo para crear pedidos",
 }
 ACTION_URL = "/integraciones"

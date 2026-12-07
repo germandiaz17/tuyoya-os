@@ -10,6 +10,7 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Api, ChatMessage, Conversation, OrderDetail, Thread } from '../api';
 import { Icon } from '../icon';
 import { ToolTrace } from '../tool-trace';
+import { TrafficDot, TrafficFilter, TrafficFilterValue } from '../traffic';
 import { STATUS_LABEL, ago, copy, fullDate, guide, initials, money, nextStep, phone as fmtPhone, productLabel, properName, tone } from '../ui';
 
 type Item = { kind: 'day'; label: string; key: string } | { kind: 'msg'; m: ChatMessage };
@@ -18,7 +19,7 @@ const STATE: Record<string, string> = { sent: 'enviado', delivered: 'entregado',
 
 @Component({
   selector: 'app-inbox',
-  imports: [FormsModule, RouterLink, Icon, ToolTrace],
+  imports: [FormsModule, RouterLink, Icon, ToolTrace, TrafficDot, TrafficFilter],
   template: `
     <div class="ws" [class.has-chat]="!!phone()">
       <!-- Conversation list -->
@@ -34,6 +35,7 @@ const STATE: Record<string, string> = { sent: 'enviado', delivered: 'entregado',
               [ngModel]="query()" (ngModelChange)="query.set($event)" />
           </label>
         </div>
+        <div class="cl-filter"><app-traffic-filter [(value)]="traffic" [counts]="trafficCounts()" /></div>
         <div class="cl-body">
           @if (convs() === null) {
             @for (i of [1, 2, 3, 4, 5, 6]; track i) { <span class="skel row" style="height:62px"></span> }
@@ -57,6 +59,7 @@ const STATE: Record<string, string> = { sent: 'enviado', delivered: 'entregado',
                     <span class="r3">
                       <span class="mono sub xs">{{ c.order_name }}</span>
                       @if (c.order_status) { <span class="pill sm t-{{ tone(c.order_status) }}">{{ label(c.order_status) }}</span> }
+                      <app-traffic [level]="c.order_traffic" />
                     </span>
                   }
                 </span>
@@ -112,6 +115,14 @@ const STATE: Record<string, string> = { sent: 'enviado', delivered: 'entregado',
           <div class="composer">
             @if (t.window_open) {
               @if (t.window_closes_at) { <p class="win sub xs">La ventana cierra {{ closes(t.window_closes_at) }}.</p> }
+              @if (unanswered(t)) {
+                <div class="reanswer">
+                  <span class="sub xs">El último mensaje del cliente no tiene respuesta.</span>
+                  <button type="button" class="btn sm" [disabled]="reanswering()" (click)="reanswer()">
+                    {{ reanswering() ? 'Enviando al asistente…' : 'Volver a responder' }}
+                  </button>
+                </div>
+              }
               <form class="compose" (ngSubmit)="send()">
                 <textarea #ta name="text" rows="1" placeholder="Escribe una respuesta" aria-label="Mensaje" [(ngModel)]="text"
                   (input)="grow(ta)" (keydown.enter)="onEnter($event)"></textarea>
@@ -164,6 +175,7 @@ const STATE: Record<string, string> = { sent: 'enviado', delivered: 'entregado',
                   <span class="pill t-{{ tone(o.status) }}">{{ label(o.status) }}</span>
                   <b class="mono">{{ money(o.total) }}</b>
                 </div>
+                <div><app-traffic [level]="o.traffic" [reason]="o.traffic_reason" /></div>
                 <div class="kv">
                   <div><span>Producto</span><b>{{ productLabel(o) }} · {{ o.quantity }} uds</b></div>
                   <div><span>Ciudad</span><b>{{ place(o) }}</b></div>
@@ -218,6 +230,7 @@ const STATE: Record<string, string> = { sent: 'enviado', delivered: 'entregado',
                     <span class="mono">{{ o.name }}</span>
                     <span class="sub xs mono" style="margin-left:auto">{{ money(o.total) }}</span>
                     <span class="pill sm t-{{ tone(o.status) }}">{{ label(o.status) }}</span>
+                    <app-traffic [level]="o.traffic" [label]="false" />
                   </a>
                 }
               </div>
@@ -242,6 +255,7 @@ const STATE: Record<string, string> = { sent: 'enviado', delivered: 'entregado',
     .cl-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 8px }
     .cl-search { padding: 0 12px 10px; border-bottom: 1px solid var(--line); }
     .cl-search .search { max-width: none; width: 100%; }
+    .cl-filter { padding: 8px 12px; border-bottom: 1px solid var(--line); }
     .cl-body { flex: 1; overflow-y: auto; display: flex; flex-direction: column; padding: 6px; gap: 2px; }
     .cl-body > * { flex-shrink: 0; }
     .row { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 8px; color: var(--ink); font-weight: 400; min-width: 0; }
@@ -269,6 +283,7 @@ const STATE: Record<string, string> = { sent: 'enviado', delivered: 'entregado',
     .tpl { display: inline-block; font-size: 10.5px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; margin-bottom: 4px; }
     .composer { background: var(--card); border-top: 1px solid var(--line); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
     .compose { display: flex; gap: 8px; align-items: flex-end; padding: 0; border: 0; }
+    .reanswer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .compose textarea { resize: none; max-height: 112px; min-height: 34px; overflow-y: auto; }
     .closed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
     .closed p { flex: 1 1 260px; }
@@ -317,8 +332,11 @@ export class Inbox implements OnInit, OnDestroy {
   order = signal<OrderDetail | null>(null);
   phone = signal<string | null>(null);
   query = signal('');
+  traffic = signal<TrafficFilterValue>('');
   sending = signal(false);
   busy = signal(false);
+  reanswering = signal(false);
+  reanswered = signal(false);
   error = signal('');
   ctxError = signal('');
   ctxOpen = signal(false);
@@ -327,9 +345,15 @@ export class Inbox implements OnInit, OnDestroy {
   private timer?: ReturnType<typeof setInterval>;
 
   unreadTotal = computed(() => (this.convs() ?? []).reduce((n, c) => n + (c.unread || 0), 0));
+  trafficCounts = computed(() => {
+    const out: Record<string, number> = { green: 0, yellow: 0, red: 0 };
+    for (const c of this.convs() ?? []) if (c.order_traffic) out[c.order_traffic]++;
+    return out;
+  });
   filtered = computed(() => {
     const q = this.query().trim().toLowerCase();
-    const list = this.convs() ?? [];
+    const t = this.traffic();
+    const list = (this.convs() ?? []).filter((c) => !t || c.order_traffic === t);
     if (!q) return list;
     const qd = q.replace(/\D/g, '');
     const qn = q.replace('#', '');
@@ -438,6 +462,26 @@ export class Inbox implements OnInit, OnDestroy {
     if ((e as KeyboardEvent).shiftKey) return;
     e.preventDefault();
     this.send();
+  }
+
+  unanswered(t: { messages: { direction: string }[] }) {
+    const last = t.messages[t.messages.length - 1];
+    return !!last && last.direction === 'inbound' && !this.reanswered();
+  }
+
+  reanswer() {
+    const phone = this.phone();
+    if (!phone || this.reanswering()) return;
+    this.reanswering.set(true);
+    this.error.set('');
+    this.api.reanswer(phone).subscribe({
+      next: () => {
+        this.reanswering.set(false);
+        this.reanswered.set(true);
+        setTimeout(() => { this.reanswered.set(false); this.refresh(); }, 15000);
+      },
+      error: (e) => { this.reanswering.set(false); this.error.set(e.error?.detail ?? 'No se pudo reenviar al asistente'); },
+    });
   }
 
   send() {

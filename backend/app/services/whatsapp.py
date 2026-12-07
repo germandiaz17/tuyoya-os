@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,6 +13,12 @@ from app.config import Settings, get_settings
 
 class WhatsAppError(RuntimeError):
     pass
+
+
+def template_param(value: str) -> str:
+    """Meta rejects template parameters with new lines, tabs or more than 4 spaces in a row
+    (error 132018): a customer's multi-line address would block the whole message."""
+    return re.sub(r"\s+", " ", str(value)).strip() or "-"
 
 
 def verify_signature(raw_body: bytes, header: str | None, app_secret: str) -> bool:
@@ -58,7 +65,9 @@ class WhatsAppClient:
             components.append(
                 {
                     "type": "body",
-                    "parameters": [{"type": "text", "text": p} for p in body_params],
+                    "parameters": [
+                        {"type": "text", "text": template_param(p)} for p in body_params
+                    ],
                 }
             )
         return await self._post(

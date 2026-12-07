@@ -85,7 +85,7 @@ async def upsert_from_shopify(
 
 
 EDIT_KEY = "tuyos_edit"
-EDITABLE = ("quantity", "total", "address1", "address2")
+EDITABLE = ("quantity", "total", "address1", "address2", "customer_name")
 
 
 def _apply_edit(order: Order, edit: dict[str, Any]) -> None:
@@ -101,18 +101,25 @@ def _apply_edit(order: Order, edit: dict[str, Any]) -> None:
         order.total = Decimal(str(edit["total"]))
     if edit.get("address1"):
         order.address1 = edit["address1"]
-    if edit.get("address2"):
+    if "address2" in edit:  # "" is a real value here: the customer's reply replaced the barrio
         order.address2 = edit["address2"]
+    if edit.get("customer_name"):
+        order.customer_name = edit["customer_name"]
     raw[EDIT_KEY] = edit
     order.raw = raw
 
 
 def edit_order(
-    order: Order, changes: dict[str, Any], source: str, note: str = ""
+    order: Order, changes: dict[str, Any], source: str, note: str = "",
+    allow_empty: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Change units, total or address of an order that Shopify will not let us edit (COD
-    orders with pending payment). The edit is kept across later Shopify updates."""
-    clean = {k: v for k, v in changes.items() if k in EDITABLE and v not in (None, "", 0)}
+    orders with pending payment). The edit is kept across later Shopify updates.
+    `allow_empty` names the fields that may be set to "" (e.g. address2)."""
+    clean = {
+        k: v for k, v in changes.items()
+        if k in EDITABLE and (v not in (None, "", 0) or (k in allow_empty and v == ""))
+    }
     if not clean:
         raise ValueError("nada que cambiar")
     before = {k: getattr(order, k) for k in clean}

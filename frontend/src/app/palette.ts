@@ -9,6 +9,7 @@ import { Router } from '@angular/router';
 import { Api, Conversation, Order } from './api';
 import { Icon } from './icon';
 import { Theme } from './theme';
+import { TrafficDot } from './traffic';
 import { money, phone, properName, statusLabel, tone } from './ui';
 
 const TTL = 30_000;
@@ -51,7 +52,7 @@ const stripCountry = (d: string) => (d.length > 10 && d.startsWith('57') ? d.sli
 
 @Component({
   selector: 'app-palette',
-  imports: [Icon],
+  imports: [Icon, TrafficDot],
   template: `
     @if (palette.isOpen()) {
       <div class="palette-backdrop" (mousedown)="onBackdrop($event)">
@@ -74,6 +75,7 @@ const stripCountry = (d: string) => (d.length > 10 && d.startsWith('57') ? d.sli
                   @switch (it.kind) {
                     @case ('order') {
                       <span class="pill t-{{ tone(it.order.status) }}">{{ statusLabel(it.order.status) }}</span>
+                      <app-traffic [level]="it.order.traffic" [reason]="it.order.traffic_reason" [label]="false" />
                       <span class="mono ref">{{ it.order.shopify_name }}</span>
                       <span class="grow clamp"><span class="title clamp">{{ properName(it.order.customer_name) }}</span></span>
                       <span class="sub clamp city">{{ it.order.city }}</span>

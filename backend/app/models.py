@@ -107,6 +107,31 @@ class Order(Base):
     )
 
     @property
+    def traffic_info(self) -> Any:
+        """Traffic light (events must be loaded; a None level when unknown)."""
+        from app.services.traffic import Traffic, traffic_light
+
+        if "events" in sa_inspect(self).unloaded:
+            return Traffic(None)
+        return traffic_light(self)
+
+    @property
+    def traffic(self) -> str | None:
+        return self.traffic_info.level
+
+    @property
+    def traffic_reason(self) -> str:
+        return self.traffic_info.reason
+
+    @property
+    def margin(self) -> int | None:
+        return self.traffic_info.margin
+
+    @property
+    def expected_profit(self) -> int | None:
+        return self.traffic_info.expected_profit
+
+    @property
     def novelty_action(self) -> dict[str, Any] | None:
         """Next step for an incident (None unless INCIDENT with events loaded)."""
         if self.status != OrderStatus.INCIDENT or "events" in sa_inspect(self).unloaded:

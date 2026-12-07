@@ -52,3 +52,16 @@ async def test_send_ack_texts_and_logs(session_factory, monkeypatch):
         assert order is not None
     await worker.send_ack({}, order_id, "cancel")
     assert "cancelamos" in fake.sent[-1][1]
+
+
+async def test_si_confirms_a_validated_order_whose_template_failed(client, session_factory, queue):
+    """The confirmation template failed (order still VALIDATED) and the customer answered "Si"
+    to a recap sent by hand: it must confirm, not wait for the assistant."""
+    from app.models import OrderStatus
+
+    order_id = await make_order(session_factory, status=OrderStatus.VALIDATED)
+    body = json.dumps(inbound_payload("wamid.V", "Si")).encode()
+    await client.post("/webhooks/whatsapp", content=body, headers=sign(body))
+    async with session_factory() as s:
+        order = await s.get(Order, order_id)
+        assert order.status == OrderStatus.CONFIRMED

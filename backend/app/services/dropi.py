@@ -35,11 +35,22 @@ class DropiOrder:
     carrier: str | None = None
 
 
+# Dropi's quote says how a carrier reaches the town. These two mean it has no branch of its own
+# there (the parcel is handed to another carrier), so nobody can pick it up at an office.
+INDIRECT_TRAJECTORIES = ("reexped", "otras poblaciones")
+
+
 @dataclass(slots=True)
 class CarrierQuote:
     carrier: str
     cost: float  # one-way freight in COP, insurance included
     carrier_id: int | None = None
+    trajectory: str = ""  # Dropi's "trajectory"; see INDIRECT_TRAJECTORIES
+
+    @property
+    def direct(self) -> bool:
+        """True when the carrier serves the town itself (so it has a branch to pick up at)."""
+        return not any(m in self.trajectory.lower() for m in INDIRECT_TRAJECTORIES)
 
 
 @dataclass(slots=True)
@@ -99,6 +110,11 @@ class DropiClient(Protocol):
         """Buyer history for rule R3; None means "no history". Raises DropiError on failure."""
         ...
 
+    async def product_costs(self, wanted: dict[int, str]) -> dict[int, float]:
+        """What each Dropi product costs us (COP per unit). `wanted` maps product id to a search
+        word; ids Dropi does not list are left out. Raises DropiError on failure."""
+        ...
+
     async def create_order(self, request: DropiOrderRequest) -> DropiCreated:
         """Create the order in Dropi. Callers must look with `find_orders` first."""
         ...
@@ -126,6 +142,9 @@ class NullDropi:
 
     async def fingerprint(self, phone: str) -> Fingerprint | None:
         return None
+
+    async def product_costs(self, wanted: dict[int, str]) -> dict[int, float]:
+        return {}
 
     async def create_order(self, request: DropiOrderRequest) -> DropiCreated:
         raise RuntimeError("Dropi is not configured")

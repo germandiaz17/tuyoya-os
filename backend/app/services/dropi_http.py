@@ -264,5 +264,8 @@ class HttpDropi:
     async def fingerprint(self, phone: str) -> Fingerprint | None:
         return None  # buyer history is not part of the Integrations API (rule R3 passes)
 
+    async def product_costs(self, wanted: dict[int, str]) -> dict[int, float]:
+        return {}  # the legacy API has no catalog call; costs come from DROPI_PRODUCT_COST
+
     async def wallet_balance(self) -> int | None:
         return None

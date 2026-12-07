@@ -44,7 +44,8 @@ async def test_full_flow_through_the_api(demo_env, client, auth, session_factory
     assert detail["status"] == "awaiting_guide"
     assert detail["dropi_order_id"].startswith("9") and len(detail["dropi_order_id"]) == 9
     calls = [e["data"]["tool"] for e in detail["events"] if e["type"] == "tool_call"]
-    assert calls == ["list_orders", "create_order"]
+    assert calls == ["quote_shipping", "get_customer_fingerprint_profile", "list_orders",
+                     "create_order"]
     assert all(e["data"]["server"] == "dropi" for e in detail["events"] if e["type"] == "tool_call")
     tools = [c["tool"] for c in step["calls"]]
     assert "list_orders" in tools and "create_order" in tools
@@ -113,7 +114,7 @@ async def test_shopify_already_uploaded_links_instead_of_creating(demo_env, clie
     assert detail["status_reason"].startswith("Confirmar en Dropi: pedido 9")
     assert "dropi_linked" in event_types(detail)
     assert [e["data"]["tool"] for e in detail["events"] if e["type"] == "tool_call"] == [
-        "list_orders"]
+        "quote_shipping", "get_customer_fingerprint_profile", "list_orders"]
 
 
 async def test_nothing_reaches_meta_or_the_real_dropi(demo_env, client, auth, session_factory):  # noqa: F811

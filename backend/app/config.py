@@ -95,6 +95,13 @@ class Settings(BaseSettings):
     max_return_loss: int = 30000
     return_loss_factor: float = 1.0
     max_return_probability: int = 70
+    # Profitability (traffic light). What Dropi charges us per product unit (JSON, Dropi product id
+    # -> COP): the first source; products missing here are looked up with Dropi's catalog.
+    dropi_product_cost: str = (
+        '{"2106565": 13500, "2325604": 30000, "1893918": 32000, "2293984": 28000}'
+    )
+    # A buyer without Dropi history is assumed to deliver this % of the time (the rest returns).
+    default_delivery_probability: int = 70
     # R6: an expensive freight needs a reliable buyer. Above `high_freight` pesos, an order
     # whose buyer delivers under `high_freight_min_delivery` % (Dropi fingerprint) waits.
     high_freight: int = 25000
@@ -176,6 +183,15 @@ class Settings(BaseSettings):
         try:
             return {str(k).lower(): int(v) for k, v in json.loads(self.dropi_product_map).items()}
         except (ValueError, AttributeError):
+            return {}
+
+    @property
+    def product_cost_map(self) -> dict[int, float]:
+        import json
+
+        try:
+            return {int(k): float(v) for k, v in json.loads(self.dropi_product_cost).items()}
+        except (ValueError, TypeError, AttributeError):
             return {}
 
     @property

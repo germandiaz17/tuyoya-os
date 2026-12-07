@@ -13,11 +13,12 @@ import { Onboarding } from '../onboarding';
 import { Notifications } from '../notifications';
 import { Palette } from '../palette';
 import { Theme } from '../theme';
+import { TRAFFIC_LABEL, TRAFFIC_LEVELS, TrafficDot } from '../traffic';
 import { DROPI_ORDERS_URL, GROUPS, dropiNote, needsDropiConfirm, STATUS_LABEL, ago, firstName, fullDate, initials, money, productLabel, properName, step, today, tone } from '../ui';
 
 @Component({
   selector: 'app-summary',
-  imports: [DatePipe, RouterLink, Icon, Onboarding],
+  imports: [DatePipe, RouterLink, Icon, Onboarding, TrafficDot],
   template: `
     <main class="page">
       <app-onboarding />
@@ -60,6 +61,16 @@ import { DROPI_ORDERS_URL, GROUPS, dropiNote, needsDropiConfirm, STATUS_LABEL, a
           }
         </section>
 
+        @if (data()?.traffic_counts; as tc) {
+          <section class="stats traffic-stats" aria-label="Semáforo de rentabilidad">
+            @for (l of trafficLevels; track l) {
+              <a class="stat" routerLink="/pedidos" [queryParams]="{ traffic: l }">
+                <b>{{ tc[l] ?? 0 }}</b><span><app-traffic [level]="l" [label]="false" /> {{ trafficLabel[l] }}</span>
+              </a>
+            }
+          </section>
+        }
+
         <div class="hoy">
           <div class="hoy-main">
             <section class="stack">
@@ -71,7 +82,7 @@ import { DROPI_ORDERS_URL, GROUPS, dropiNote, needsDropiConfirm, STATUS_LABEL, a
                   <div class="decision t-{{ dropiConfirm(o.status_reason) ? 'amber' : tone(o.status) }}">
                     <span class="dot"></span>
                     <div class="grow">
-                      <span class="title">{{ properName(o.customer_name) }} <span class="mono sub">{{ o.shopify_name }}</span></span>
+                      <span class="title">{{ properName(o.customer_name) }} <span class="mono sub">{{ o.shopify_name }}</span> <app-traffic [level]="o.traffic" [reason]="o.traffic_reason" /></span>
                       <span class="sub">{{ o.status_reason || label(o.status) }} · {{ o.city }} · {{ money(o.total) }}</span>
                     </div>
                     <div class="row-btns">
@@ -114,7 +125,7 @@ import { DROPI_ORDERS_URL, GROUPS, dropiNote, needsDropiConfirm, STATUS_LABEL, a
               <div class="card tbl-wrap">
                 <table class="tbl">
                   <thead>
-                    <tr><th>Pedido</th><th>Cliente</th><th class="only-desk">Producto</th><th class="only-desk">Transportadora</th><th class="num">Uds</th><th class="num">Total</th><th>Estado</th><th class="num">Fecha</th></tr>
+                    <tr><th>Pedido</th><th>Cliente</th><th class="only-desk">Producto</th><th class="only-desk">Transportadora</th><th class="num">Uds</th><th class="num">Total</th><th>Estado</th><th>Semáforo</th><th class="num">Fecha</th></tr>
                   </thead>
                   <tbody>
                     @for (o of recent(); track o.id) {
@@ -126,6 +137,7 @@ import { DROPI_ORDERS_URL, GROUPS, dropiNote, needsDropiConfirm, STATUS_LABEL, a
                         <td class="num mono">{{ o.quantity }}</td>
                         <td class="num mono">{{ money(o.total) }}</td>
                         <td><span class="pill t-{{ tone(o.status) }}">{{ label(o.status) }}</span>@if (dnote(o)) {<br><span class="sub">{{ dnote(o) }}</span>}</td>
+                        <td><app-traffic [level]="o.traffic" [reason]="o.traffic_reason" /></td>
                         <td class="num sub" [title]="fullDate(o.created_at)">{{ ago(o.created_at) }}</td>
                       </tr>
                     }
@@ -232,6 +244,8 @@ export class SummaryPage implements OnInit, OnDestroy {
   private router = inject(Router);
   protected date = today();
   protected segments = [1, 2, 3, 4];
+  protected trafficLevels = TRAFFIC_LEVELS;
+  protected trafficLabel = TRAFFIC_LABEL;
   protected tone = tone;
   protected initials = initials;
   protected firstName = firstName;

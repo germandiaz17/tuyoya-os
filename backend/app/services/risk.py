@@ -5,8 +5,13 @@ R4: if the order came back, the loss (freight x factor) must not exceed MAX_RETU
     Exception: an office pickup ("Reclama en oficina Interrapidísimo") ships with the carrier
     the address names, because only that carrier is known to have an office; an office pickup
     that names none waits for the owner to say which one.
-R3: the buyer's return probability (Dropi fingerprint) must be below MAX_RETURN_PROBABILITY.
-    Buyers without history pass: "no data" is not "bad buyer".
+R3: the buyer's return probability (Dropi fingerprint) must be below MAX_RETURN_PROBABILITY, and
+    the buyer must not return more than it receives. Buyers without history pass: "no data" is
+    not "bad buyer".
+R7: the expected profit of the order must not be negative (see `_profit`).
+Traffic light: every verdict carries a `level` (green, yellow, red). Red = not a prospect to ship
+    (R3, R4, R6, R7, no coverage); yellow = it needs a human or the assistant (missing data, a
+    rule that could not be checked, thin profit); green = nothing to fix.
 Invariants:
 - A failed quote is not "no coverage": R4 is skipped with a warning ("R4 sin verificar").
 - A failed fingerprint lookup is not "no history": R3 is skipped with a warning ("R3 sin
@@ -17,14 +22,16 @@ Tests: tests/test_risk_dispatch.py
 """
 
 import re
+import time
 import unicodedata
 from dataclasses import dataclass, field
 
 from app.config import Settings
 from app.models import Order
 from app.services.conversations import format_cop
-from app.services.dropi import DropiClient
-from app.services.dropi_errors import DropiError, safe_error
+from app.services.dropi import CarrierQuote, DropiClient
+from app.services.dropi_errors import DropiAuthError, DropiError, DropiUnavailable, safe_error
+from app.services.orders import add_event
 from app.services.validation import is_office_pickup
 
 
@@ -34,6 +41,17 @@ class RiskVerdict:
     reason: str = ""
     data: dict = field(default_factory=dict)
     warning: str = ""  # a rule could not be checked; the order goes on (never blocks by itself)
+    level: str = "green"  # traffic light: green | yellow | red
+    note: str = ""  # why a passing order is yellow (it ships, but not on its own)
+
+    def record(self) -> dict:
+        """The `risk_assessed` event payload: what the traffic light is computed from."""
+        out: dict = {"ok": self.ok, "level": self.level, **self.data}
+        for key, value in (("reason", self.reason), ("note", self.note),
+                           ("warning", self.warning)):
+            if value:
+                out[key] = value
+        return out
 
 
 def dropi_products(order: Order, settings: Settings) -> list[dict] | None:
@@ -99,74 +117,219 @@ def _national(phone: str | None) -> str:
     return digits[2:] if digits.startswith("57") and len(digits) > 10 else digits
 
 
-async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVerdict:
-    """Run R4 then R3 for an order and return a RiskVerdict.
+def _lookup_costs(order_products: list[dict], settings: Settings) -> dict[int, str]:
+    """Search word per product id, from the Shopify-title keyword map."""
+    by_id = {pid: key for key, pid in settings.product_map.items()}
+    return {int(p["id"]): by_id.get(int(p["id"]), "") for p in order_products}
 
-    Skips everything when Dropi is not configured. Tool failures become `warning`, never a block;
-    the freight data (carrier, carrier_id, freight) is returned for the dispatch step.
+
+async def product_costs(
+    dropi: DropiClient, products: list[dict], settings: Settings
+) -> tuple[dict[int, float], str]:
+    """Cost per product id: DROPI_PRODUCT_COST first, then Dropi's catalog.
+
+    Returns: (costs, warning). A product with no known cost is left out and named in the warning.
+    """
+    ids = {int(p["id"]) for p in products}
+    costs = {i: c for i, c in settings.product_cost_map.items() if i in ids}
+    warning = ""
+    missing = ids - set(costs)
+    if missing:
+        try:
+            lookup = await dropi.product_costs(
+                {i: w for i, w in _lookup_costs(products, settings).items() if i in missing}
+            )
+            costs.update(lookup)
+        except (DropiError, AttributeError) as exc:
+            detail = getattr(exc, "detail", "") or str(exc)
+            warning = ("rentabilidad sin verificar: Dropi falló al consultar costos "
+                       f"({safe_error(detail, 120)})")
+    still = sorted(ids - set(costs))
+    if still and not warning:
+        warning = "rentabilidad sin verificar: sin costo de producto para " + ", ".join(
+            str(i) for i in still)
+    return costs, warning
+
+
+def _profit(
+    order: Order, products: list[dict], freight: float, costs: dict[int, float],
+    fingerprint, settings: Settings,
+) -> dict | None:
+    """Expected profit of shipping this order, in COP.
+
+    margin = what the customer pays - product cost - freight (what we keep if it is delivered).
+    loss = freight x RETURN_LOSS_FACTOR (what a return costs us).
+    The buyer's delivered/returned odds come from the Dropi fingerprint (normalized, because they
+    do not add up to 100); a buyer without history gets DEFAULT_DELIVERY_PROBABILITY.
+    expected = p_delivered x margin - p_returned x loss. None when a product cost is unknown.
+    """
+    if any(int(p["id"]) not in costs for p in products):
+        return None
+    goods = sum(costs[int(p["id"])] * int(p["quantity"]) for p in products)
+    margin = float(order.total or 0) - goods - freight
+    loss = freight * settings.return_loss_factor
+    known = bool(fingerprint and fingerprint.has_data)
+    if known and fingerprint.delivery_probability + fingerprint.return_probability > 0:
+        total = fingerprint.delivery_probability + fingerprint.return_probability
+        p_del = fingerprint.delivery_probability / total
+    else:
+        known = False
+        p_del = settings.default_delivery_probability / 100
+    expected = p_del * margin - (1 - p_del) * loss
+    return {
+        "revenue": round(float(order.total or 0)), "product_cost": round(goods),
+        "freight": round(freight), "margin": round(margin), "loss_if_returned": round(loss),
+        "p_delivered": round(p_del * 100), "profile_known": known,
+        "expected_profit": round(expected),
+    }
+
+
+@dataclass(slots=True)
+class CarrierPick:
+    """The carrier choice for a list of quotes: `chosen` is None when none may be used."""
+
+    chosen: CarrierQuote | None
+    cheapest: CarrierQuote
+    office: bool = False
+    note: str = ""  # why a carrier was substituted (office pickup without a named carrier)
+    reason: str = ""  # Spanish reason when `chosen` is None
+
+
+def pick_carrier(order: Order, quotes: list[CarrierQuote]) -> CarrierPick:
+    """Cheapest quote; an office pickup uses the carrier the address names, else the cheapest
+    with its own branch (`CarrierQuote.direct`), else none. `quotes` must not be empty."""
+    cheapest = min(quotes, key=lambda q: q.cost)
+    office = is_office_pickup(order.address1, order.address2 or "")
+    if not office:
+        return CarrierPick(cheapest, cheapest)
+    named = named_carrier(f"{order.address1} {order.address2 or ''}", quotes)
+    if named:
+        return CarrierPick(named, cheapest, office=True)
+    direct = [q for q in quotes if q.direct]
+    if direct:
+        chosen = min(direct, key=lambda q: q.cost)
+        note = (f"recogida en oficina sin transportadora: se usa {chosen.carrier}, "
+                "la más barata con sede propia en el destino")
+        return CarrierPick(chosen, cheapest, office=True, note=note)
+    options = ", ".join(sorted({str(q.carrier) for q in quotes}))
+    reason = ("recogida en oficina sin transportadora: ninguna tiene sede propia "
+              f"en el destino (cotizadas: {options})")
+    return CarrierPick(None, cheapest, office=True, reason=reason)
+
+
+async def choose_carrier(
+    order: Order, dropi: DropiClient, settings: Settings
+) -> tuple[CarrierQuote | None, str]:
+    """Quote Dropi and choose the carrier for an order (never leave the choice to Dropi).
+
+    Returns: (quote, "") or (None, Spanish reason). Dropi refusing the quote is a reason too.
+    Raises: DropiUnavailable / DropiAuthError (transient: the caller retries next minute).
+    """
+    products = dropi_products(order, settings)
+    if products is None:
+        return None, "producto sin equivalente en Dropi"
+    try:
+        quotes = list(await dropi.quote_shipping(order.city, order.department, products))
+    except (DropiUnavailable, DropiAuthError):
+        raise
+    except DropiError as exc:
+        detail = getattr(exc, "detail", "") or str(exc)
+        return None, f"Dropi falló al cotizar ({safe_error(detail, 200)})"
+    if not quotes:
+        return None, "ninguna transportadora cubre el destino"
+    pick = pick_carrier(order, quotes)
+    return pick.chosen, pick.reason
+
+
+def _trace(order: Order, tool: str, args: dict, summary: str, started: float,
+           error: str | None = None) -> None:
+    """Leave a `tool_call` event for a Dropi lookup of the risk assessment (same shape as the
+    worker's), so the order's MCP history shows the quote and the fingerprint too."""
+    data: dict = {"server": "dropi", "tool": tool, "args": args, "summary": summary[:140],
+                  "ok": error is None, "ms": int((time.monotonic() - started) * 1000)}
+    if error is not None:
+        data["error"] = safe_error(error, 500)
+    add_event(order, "tool_call", "risk", data)
+
+
+async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVerdict:
+    """Run R4, R6, R3 and R7 for an order and return a RiskVerdict (with its traffic-light level).
+
+    Skips everything when Dropi is not configured. Tool failures become `warning` (yellow), never
+    a block; the freight data (carrier, carrier_id, freight) and the profit figures are returned
+    for the dispatch step and the panel.
     """
     if not dropi.configured:
         return RiskVerdict(ok=True, data={"skipped": "dropi no configurado"})
 
     products = dropi_products(order, settings)
     if products is None:
-        return RiskVerdict(ok=False, reason="producto sin equivalente en Dropi")
+        return RiskVerdict(ok=False, level="yellow", reason="producto sin equivalente en Dropi")
 
     warning = ""
     data: dict = {}
+    chosen = None
+    quote_args = {"city": order.city, "department": order.department,
+                  "products": [p["id"] for p in products]}
+    started = time.monotonic()
     try:
         quotes: list | None = list(
             await dropi.quote_shipping(order.city, order.department, products)
         )
+        _trace(order, "quote_shipping", quote_args, f"{len(quotes)} transportadoras", started)
     except DropiError as exc:
         # An MCP failure is not "no coverage": skip R4, keep R3 and leave a visible warning.
         detail = getattr(exc, "detail", "") or str(exc)
+        _trace(order, "quote_shipping", quote_args, f"error: {exc}", started, error=detail)
         quotes = None
         warning = f"R4 sin verificar: Dropi falló al cotizar ({safe_error(detail, 200)})"
         data = {"quote_error": safe_error(detail, 500)}
     if quotes is not None:
         if not quotes:
-            return RiskVerdict(ok=False, reason="R4: ninguna transportadora cubre el destino")
-        cheapest = min(quotes, key=lambda q: q.cost)
-        chosen = cheapest
-        office = is_office_pickup(order.address1, order.address2 or "")
+            return RiskVerdict(ok=False, level="red",
+                               reason="R4: ninguna transportadora cubre el destino")
+        pick = pick_carrier(order, quotes)
+        cheapest, chosen, office, office_note = pick.cheapest, pick.chosen, pick.office, pick.note
+        data = {"quotes": [{"carrier": q.carrier, "cost": round(q.cost),
+                            "direct": q.direct} for q in quotes]}
         if office:
-            named = named_carrier(f"{order.address1} {order.address2 or ''}", quotes)
-            chosen = named or cheapest
+            data["office_pickup"] = True
+        if chosen is None:
+            data.update({"carrier": cheapest.carrier, "carrier_id": cheapest.carrier_id,
+                         "freight": cheapest.cost})
+            return RiskVerdict(ok=False, level="yellow", reason=pick.reason, data=data)
         loss = chosen.cost * settings.return_loss_factor
-        data = {
+        data.update({
             "carrier": chosen.carrier,
             "carrier_id": chosen.carrier_id,
             "freight": chosen.cost,
             "loss_if_returned": loss,
-        }
-        if office:
-            data["office_pickup"] = True
-        if office and named is None:
-            options = ", ".join(sorted({str(q.carrier) for q in quotes}))
-            return RiskVerdict(
-                ok=False,
-                reason=(
-                    "recogida en oficina sin transportadora: indica cuál tiene oficina "
-                    f"en el destino (cotizadas: {options})"
-                ),
-                data=data,
-            )
+        })
         if loss > settings.max_return_loss:
             return RiskVerdict(
                 ok=False,
+                level="red",
                 reason=(
                     f"R4: si se devuelve cuesta {format_cop(loss)} "
                     f"(máximo {format_cop(settings.max_return_loss)})"
                 ),
                 data=data,
             )
+    else:
+        office_note = ""
 
+    fp_args = {"phone": (_national(order.phone) or "")[-4:]}
+    started = time.monotonic()
     try:
         fingerprint = await dropi.fingerprint(_national(order.phone))
+        _trace(order, "get_customer_fingerprint_profile", fp_args,
+               "con historial" if fingerprint and fingerprint.has_data else "sin historial",
+               started)
     except DropiError as exc:
         # A failed lookup is not "no history": leave a visible warning instead of skipping R3.
         detail = getattr(exc, "detail", "") or str(exc)
+        _trace(order, "get_customer_fingerprint_profile", fp_args, f"error: {exc}", started,
+               error=detail)
         fingerprint = None
         note = f"R3 sin verificar: Dropi falló al consultar ({safe_error(detail, 200)})"
         warning = f"{warning}; {note}" if warning else note
@@ -182,6 +345,7 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
         ):
             return RiskVerdict(
                 ok=False,
+                level="red",
                 reason=(
                     f"R6: flete de {format_cop(freight)} "
                     f"(más de {format_cop(settings.high_freight)}) "
@@ -193,6 +357,7 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
         if fingerprint.return_probability >= settings.max_return_probability:
             return RiskVerdict(
                 ok=False,
+                level="red",
                 reason=(
                     f"R3: comprador con {fingerprint.return_probability}% de devoluciones "
                     f"({fingerprint.risk_label})"
@@ -200,4 +365,43 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
                 data=data,
                 warning=warning,
             )
-    return RiskVerdict(ok=True, data=data, warning=warning)
+        if fingerprint.return_probability > fingerprint.delivery_probability:
+            return RiskVerdict(
+                ok=False,
+                level="red",
+                reason=(
+                    f"R3: devuelve más de lo que recibe ({fingerprint.return_probability}% "
+                    f"devoluciones, {fingerprint.delivery_probability}% entregas)"
+                ),
+                data=data,
+                warning=warning,
+            )
+
+    notes = [office_note] if office_note else []
+    if chosen is not None:
+        costs, cost_warning = await product_costs(dropi, products, settings)
+        profit = _profit(order, products, chosen.cost, costs, fingerprint, settings)
+        if profit is not None:
+            data["profit"] = profit
+            if profit["expected_profit"] < 0:
+                return RiskVerdict(
+                    ok=False,
+                    level="red",
+                    reason=(
+                        f"R7: ganancia esperada negativa ({format_cop(profit['expected_profit'])}; "
+                        f"si se entrega deja {format_cop(profit['margin'])})"
+                    ),
+                    data=data,
+                    warning=warning,
+                )
+            # The expected profit must beat the freight itself: otherwise one return wipes it out.
+            if profit["expected_profit"] <= profit["freight"]:
+                notes.append(
+                    f"ganancia esperada baja ({format_cop(profit['expected_profit'])}, "
+                    f"debe superar el flete de {format_cop(profit['freight'])})"
+                )
+        if cost_warning:
+            warning = f"{warning}; {cost_warning}" if warning else cost_warning
+    level = "yellow" if (warning or notes) else "green"
+    return RiskVerdict(ok=True, level=level, data=data, warning=warning,
+                       note="; ".join(notes))

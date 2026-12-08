@@ -848,15 +848,22 @@ class McpDropi:
         Returns: [] when no carrier covers the city or none returned a price.
         Raises: DropiRejected when Dropi answers with an error: a failed quote is not "no coverage".
         """
-        from app.services.dropi import CarrierQuote
+        from app.services.dropi import CarrierQuote, QuoteList
 
-        found = await self._call("search_cities", {"name": city})
-        if found.is_error:
-            detail = _error_detail(found)
-            raise DropiRejected(f"search_cities: {detail[:120]}", detail=detail)
-        target = await self._resolve_city(city, department, found)
+        target = None
+        for name in _city_candidates(city, department):
+            found = await self._call("search_cities", {"name": name})
+            if found.is_error:
+                detail = _error_detail(found)
+                raise DropiRejected(f"search_cities: {detail[:120]}", detail=detail)
+            target = await self._resolve_city(name, department, found)
+            if target is not None:
+                break
         if target is None:
-            return []
+            unknown = QuoteList()
+            unknown.city_found = False
+            return unknown
+        dropi_city = str(target.get("name") or "")
         result = await self._call(
             "quote_shipping",
             {
@@ -879,9 +886,11 @@ class McpDropi:
             r for r in rows if not r.get("error") and _num(r.get("shipping_cost")) is not None
         ]
         if not usable:
-            return []
+            empty = QuoteList()
+            empty.dropi_city = dropi_city
+            return empty
         ids = await self._carrier_ids()
-        return [
+        quotes = QuoteList(
             CarrierQuote(
                 carrier=str(r["carrier"]),
                 cost=float(_num(r["shipping_cost"]) or 0) + (_num(r.get("insurance")) or 0),
@@ -889,7 +898,9 @@ class McpDropi:
                 trajectory=str(r.get("trajectory") or ""),
             )
             for r in usable
-        ]
+        )
+        quotes.dropi_city = dropi_city
+        return quotes
 
 
 COST_CACHE_SECONDS = 6 * 3600
@@ -912,6 +923,34 @@ def _quote_line(p: dict) -> dict:
         line["type"] = "VARIABLE"
         line["variation_id"] = int(p["variation_id"])
     return line
+
+
+_CITY_NOISE = re.compile(r"\b(?:d\.?\s*c\.?|distrito capital|municipio de|ciudad de)\b", re.I)
+
+
+def _city_candidates(city: str, department: str) -> list[str]:
+    """Names to try with search_cities, as typed first: "Cali Valle" -> "Cali",
+    "Bogotá D.C." -> "Bogota", "Medellín, Antioquia" -> "Medellin". Only the first that Dropi
+    knows is used, so a clean name costs a single call."""
+    raw = re.sub(r"\s+", " ", str(city or "")).strip()
+    plain = _plain_text(raw)
+    dept = _plain_text(department or "").lower()
+    cleaned = _CITY_NOISE.sub(" ", plain)
+    if dept:
+        cleaned = re.sub(rf"\b{re.escape(dept)}\b", " ", cleaned, flags=re.I)
+    cleaned = re.split(r"[,(/-]", cleaned)[0]
+    cleaned = re.sub(r"[^A-Za-z0-9 ]", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    dept_words = {w for w in re.findall(r"[a-z]+", dept) if len(w) > 3}
+    words = cleaned.split()
+    while len(words) > 1 and words[-1].lower() in dept_words:  # "Cali Valle" -> "Cali"
+        words.pop()
+    cleaned = " ".join(words)
+    out: list[str] = []
+    for name in (raw, plain, cleaned):
+        if name and len(name) >= 3 and name.lower() not in {o.lower() for o in out}:
+            out.append(name)
+    return out
 
 
 def _plain_text(text: str) -> str:

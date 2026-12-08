@@ -40,6 +40,17 @@ class DropiOrder:
 INDIRECT_TRAJECTORIES = ("reexped", "otras poblaciones")
 
 
+class QuoteList(list):
+    """Quotes from `quote_shipping` plus what the city lookup learned (MCP client only).
+
+    `city_found` is False when Dropi has no city by that name (an empty list then means "unknown
+    city", not "no carrier covers it"); `dropi_city` is Dropi's own spelling of the city.
+    """
+
+    city_found: bool = True
+    dropi_city: str = ""
+
+
 @dataclass(slots=True)
 class CarrierQuote:
     carrier: str

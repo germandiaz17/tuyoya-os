@@ -6,7 +6,7 @@ Facts that can be checked with a command (`make verify` recomputes the numbers):
 
 - Dropi MCP tools used in the production flow: <!-- metric:dropi_tools_production -->9<!-- /metric --> of <!-- metric:dropi_tools_referenced -->11<!-- /metric --> referenced in the code. `list_statuses` was used offline; `list_products` and `list_categories` exist only in the demo simulator.
 - Before creating a Dropi order it searches the customer's orders with `list_orders`. A failed lookup never creates an order.
-- Backend tests: <!-- metric:tests_collected -->770<!-- /metric --> collected cases, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They need no network or secrets.
+- Backend tests: <!-- metric:tests_collected -->785<!-- /metric --> collected cases, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They need no network or secrets.
 - Frontend tests: <!-- metric:frontend_spec_files -->0<!-- /metric -->. The PWA is installable with Web Push but has no offline cache.
 - Not automated: confirming an order in Dropi and solving delivery incidents (the MCP has no tool for them), and business rules R6 to R11.
 - Demo without credentials: `make demo`, then http://localhost:8081 (password `demo`). WhatsApp, Shopify and Dropi writes are simulated.

@@ -29,6 +29,8 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tuyoya}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-tuyoya}
       REDIS_URL: redis://redis:6379/0
+    volumes:
+      - ./backups:/backups:ro   # health reads last_backup.json (written by the backup service)
     command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
     ports:
       - "127.0.0.1:8000:8000"   # only reachable from this machine; the internet comes in via ngrok
@@ -54,10 +56,32 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tuyoya}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-tuyoya}
       REDIS_URL: redis://redis:6379/0
+    volumes:
+      - ./backups:/backups:ro   # the 10-minute health check runs here and reads last_backup.json
     command: arq app.worker.WorkerSettings
     depends_on:
       api:
         condition: service_started
+
+  # Daily pg_dump of the database into ./backups (kept 7 days) + last_backup.json for the health
+  # card. Same Postgres major version as `db`. TZ is the POSIX form of America/Bogota (UTC-5, no
+  # DST) so it works without tzdata. Manual run: scripts/backup-ahora.sh. Restore: scripts/restaurar-backup.sh
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      TZ: "<-05>5"
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-tuyoya}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-tuyoya}
+    entrypoint: ["sh", "/backup-loop.sh"]
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup-loop.sh:/backup-loop.sh:ro
+    depends_on:
+      db:
+        condition: service_healthy
 
   # Fixed-IP exit for Dropi: a SOCKS proxy that tunnels through the VPS over SSH, so Dropi
   # sees the VPS IP (whitelist). Internal only: not published on the host.

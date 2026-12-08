@@ -31,12 +31,12 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/agent_mcp.py` | 511 | TuyOS MCP server: how the TuyoYa AI agents (Claude) work on TuyOS. |
 | `backend/app/auth.py` | 54 | Panel authentication: one admin password -> short-lived signed bearer token. |
 | `backend/app/cli.py` | 486 | Operator commands. |
-| `backend/app/config.py` | 216 | Runtime settings: one `Settings` class read from environment variables and `.env`. |
+| `backend/app/config.py` | 219 | Runtime settings: one `Settings` class read from environment variables and `.env`. |
 | `backend/app/db.py` | 28 | Database engine and session factory (SQLAlchemy async). |
 | `backend/app/main.py` | 100 | TuyOS FastAPI app: wires the routers, the agents' MCP endpoint and the demo seed. |
 | `backend/app/models.py` | 299 | Core data model: orders, their event log, messages and the settings table. |
 | `backend/app/queue.py` | 52 | Job queue (arq on Redis). |
-| `backend/app/worker.py` | 1134 | Background worker (arq). |
+| `backend/app/worker.py` | 1144 | Background worker (arq). |
 
 ### `backend/app/api`
 
@@ -61,7 +61,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | File | Lines | What it is |
 | --- | ---: | --- |
 | `backend/app/services/__init__.py` | 0 | (empty package marker) |
-| `backend/app/services/alerts.py` | 116 | Integration alerts: a visible warning (and one push) when an integration stops working. |
+| `backend/app/services/alerts.py` | 117 | Integration alerts: a visible warning (and one push) when an integration stops working. |
 | `backend/app/services/assistant.py` | 681 | Chat assistant (Claude): a tool-using agent that reads customer replies and answers them. |
 | `backend/app/services/board.py` | 202 | Shared work board (TuyoYa AI): tasks, comments and products. |
 | `backend/app/services/conversations.py` | 255 | Customer conversations: order summary helpers and handling of inbound replies. |
@@ -70,20 +70,20 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/services/demo_seed.py` | 174 | Demo mode seed: ten orders in ten different states, reached by running the REAL flow (upsert_from_shopify, review, ri... |
 | `backend/app/services/demo_whatsapp.py` | 65 | Demo mode: WhatsApp without Meta. |
 | `backend/app/services/dispatch.py` | 40 | Build the Dropi order request for a confirmed order. |
-| `backend/app/services/dropi.py` | 214 | Dropi access for the rest of TuyOS: the `DropiClient` contract and client selection. |
+| `backend/app/services/dropi.py` | 225 | Dropi access for the rest of TuyOS: the `DropiClient` contract and client selection. |
 | `backend/app/services/dropi_errors.py` | 72 | Typed Dropi errors, shared by every Dropi client (MCP and legacy HTTP). |
 | `backend/app/services/dropi_http.py` | 271 | Legacy Dropi Integrations API client (sandbox, https://test-api.dropi.co/integrations). |
-| `backend/app/services/dropi_mcp.py` | 935 | Dropi's official MCP server (https://mcp.dropi.co/mcp): the client TuyOS uses in production. |
+| `backend/app/services/dropi_mcp.py` | 974 | Dropi's official MCP server (https://mcp.dropi.co/mcp): the client TuyOS uses in production. |
 | `backend/app/services/dropi_status.py` | 121 | One classifier for Dropi's status texts (Dropi has ~200 of them). |
-| `backend/app/services/health.py` | 190 | Integration health: one cheap check per integration, and an arq cron that alerts on failures. |
+| `backend/app/services/health.py` | 234 | Integration health: one cheap check per integration, and an arq cron that alerts on failures. |
 | `backend/app/services/mcp_oauth.py` | 553 | OAuth 2.1 (PKCE S256) client for a remote MCP server: discovery, dynamic client registration, authorization-code exch... |
 | `backend/app/services/notices.py` | 91 | Send a customer notice template (novedad, dirección, guía, reparto...) for one order. |
 | `backend/app/services/novelty.py` | 154 | Delivery incidents (novedades): what the customer answered and the exact next action. |
 | `backend/app/services/orders.py` | 135 | Order persistence helpers: event log, status changes, Shopify upsert and manual edits. |
 | `backend/app/services/push.py` | 139 | Phone notifications (Web Push). |
 | `backend/app/services/reply_fallback.py` | 140 | Deterministic reading of a customer's reply when the AI assistant is down (pure, no I/O). |
-| `backend/app/services/review.py` | 54 | Run the validation rules on an order and move it to validated / needs_info / exception. |
-| `backend/app/services/risk.py` | 407 | Rules that need Dropi data, checked before asking the customer to confirm. |
+| `backend/app/services/review.py` | 63 | Run the validation rules on an order and move it to validated / needs_info / exception. |
+| `backend/app/services/risk.py` | 461 | Rules that need Dropi data, checked before asking the customer to confirm. |
 | `backend/app/services/schedule.py` | 20 | Optional quiet hours for automatic customer messages (Bogotá time). |
 | `backend/app/services/shipments.py` | 199 | Shipment tracking: the single place where a Dropi status becomes an order state. |
 | `backend/app/services/shopify.py` | 84 | Shopify webhook helpers: signature check and payload parsing. |
@@ -91,7 +91,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/services/sweep.py` | 380 | Shipment sync and sweep. |
 | `backend/app/services/templates.py` | 237 | WhatsApp message templates: one catalog that serves every product. |
 | `backend/app/services/traffic.py` | 76 | Traffic light of an order: green, yellow or red. |
-| `backend/app/services/validation.py` | 224 | Order validation rules (pure functions, no I/O). |
+| `backend/app/services/validation.py` | 225 | Order validation rules (pure functions, no I/O). |
 | `backend/app/services/whatsapp.py` | 156 | WhatsApp Cloud API: sending, webhook signature check and payload parsing. |
 
 ### `frontend/src/app`
@@ -119,7 +119,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `frontend/src/app/pages/board.ts` | 365 | Task board ("Tablero"): the work of the agents in columns (to approve, to do, doing, done). |
 | `frontend/src/app/pages/demo.ts` | 405 | Demo panel (route /demo, only linked in DEMO_MODE): the guided 8-step script of the order lifecycle, each step callin... |
 | `frontend/src/app/pages/inbox.ts` | 522 | Chat inbox ("Chats"): conversations from /api/conversations, one thread per phone, refreshed every 8 s. |
-| `frontend/src/app/pages/integrations.ts` | 231 | Integrations page: status of Dropi, WhatsApp, Shopify and Claude from /api/integrations. |
+| `frontend/src/app/pages/integrations.ts` | 246 | Integrations page: status of Dropi, WhatsApp, Shopify and Claude from /api/integrations. |
 | `frontend/src/app/pages/login.ts` | 44 | Login page: posts the admin password to /api/auth/login and stores the bearer token. |
 | `frontend/src/app/pages/orders.ts` | 629 | Orders page ("Pedidos"): filterable list, order detail with its event timeline and the owner's actions (confirm, canc... |
 | `frontend/src/app/pages/summary.ts` | 334 | "Hoy" page: order counts by group, the attention queue (what needs a human decision) and the result of the last shipm... |

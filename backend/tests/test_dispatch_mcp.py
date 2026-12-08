@@ -80,7 +80,8 @@ async def test_creates_when_dropi_has_nothing(session_factory, monkeypatch):
     assert len(dropi.created) == 1
     order = await load(session_factory, order_id)
     assert (order.status, order.dropi_order_id) == (OrderStatus.AWAITING_GUIDE, "D-900")
-    assert [t.data["tool"] for t in traces(order)] == ["list_orders", "create_order"]
+    assert [t.data["tool"] for t in traces(order)] == [
+        "list_orders", "quote_shipping", "create_order"]
     assert all(t.source == "dispatch" and t.data["ok"] for t in traces(order))
 
 

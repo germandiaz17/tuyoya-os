@@ -78,8 +78,12 @@ async def test_all_ok_by_default(session_factory):
         s.add(WebhookReceipt(source="shopify", delivery_id="a", topic="orders/create"))
         await s.commit()
     items = await by_key(session_factory, make_settings())
-    assert [i["key"] for i in items.values()] == ["dropi", "whatsapp", "anthropic", "shopify"]
-    assert {i["status"] for i in items.values()} == {"ok"}
+    assert [i["key"] for i in items.values()] == [
+        "dropi", "whatsapp", "anthropic", "shopify", "backup",
+    ]
+    # No backup folder in tests: that one is a warning, the integrations are ok.
+    assert items["backup"]["status"] == "warn"
+    assert {i["status"] for k, i in items.items() if k != "backup"} == {"ok"}
     assert all(i["detail"] and i["checked_at"] for i in items.values())
 
 
@@ -176,7 +180,9 @@ async def test_endpoint_lists_health(client, auth):
         r = await client.get("/api/integrations/health", headers=auth)
         assert r.status_code == 200
         body = r.json()
-        assert [i["key"] for i in body] == ["dropi", "whatsapp", "anthropic", "shopify"]
+        assert [i["key"] for i in body] == [
+            "dropi", "whatsapp", "anthropic", "shopify", "backup",
+        ]
         assert {"key", "name", "status", "detail", "checked_at"} <= set(body[0])
         assert (await client.get("/api/integrations/health")).status_code == 401
     finally:

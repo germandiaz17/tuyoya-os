@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     vapid_private_key: str = ""
     vapid_subject: str = "mailto:admin@tuyoya.local"
 
+    # Folder (mounted read-only) where the `backup` service writes dumps and last_backup.json.
+    backup_dir: str = "/backups"
+
     # Dropi rules. R4: an order is held for review if returning it could cost more than this
     # (freight x factor; use factor 2 if Dropi also charges the return trip). R3: held if the
     # buyer's return probability (0-100, Dropi fingerprint) reaches the limit.

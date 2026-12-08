@@ -25,6 +25,7 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 from app.config import Settings
 from app.models import Order
@@ -228,28 +229,73 @@ async def choose_carrier(
     products = dropi_products(order, settings)
     if products is None:
         return None, "producto sin equivalente en Dropi"
+    args = {"city": order.city, "department": order.department,
+            "products": [p["id"] for p in products]}
+    started = time.monotonic()
     try:
         quotes = list(await dropi.quote_shipping(order.city, order.department, products))
-    except (DropiUnavailable, DropiAuthError):
-        raise
     except DropiError as exc:
         detail = getattr(exc, "detail", "") or str(exc)
+        _trace(order, "quote_shipping", args, f"error: {exc}", started, error=detail,
+               source="dispatch")
+        if isinstance(exc, (DropiUnavailable, DropiAuthError)):
+            raise
         return None, f"Dropi falló al cotizar ({safe_error(detail, 200)})"
     if not quotes:
+        _trace(order, "quote_shipping", args, "0 transportadoras", started, source="dispatch")
         return None, "ninguna transportadora cubre el destino"
     pick = pick_carrier(order, quotes)
+    _trace(order, "quote_shipping", args, _pick_summary(order, pick), started, source="dispatch")
     return pick.chosen, pick.reason
 
 
+TRACE_DEDUPE_WINDOW = timedelta(hours=1)
+
+
+def _repeats_last_trace(order: Order, data: dict) -> bool:
+    """True when the order's last `tool_call` of this tool is identical and under an hour old,
+    so repeated assessments or dispatch retries do not pile up the same event."""
+    last = next((e for e in reversed(order.events)
+                 if e.type == "tool_call" and (e.data or {}).get("tool") == data["tool"]), None)
+    if last is None:
+        return False
+    same = all((last.data or {}).get(k) == data.get(k) for k in ("args", "summary", "ok"))
+    at = last.created_at or datetime.now(UTC)  # not flushed yet: it was just added
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return same and datetime.now(UTC) - at < TRACE_DEDUPE_WINDOW
+
+
 def _trace(order: Order, tool: str, args: dict, summary: str, started: float,
-           error: str | None = None) -> None:
-    """Leave a `tool_call` event for a Dropi lookup of the risk assessment (same shape as the
-    worker's), so the order's MCP history shows the quote and the fingerprint too."""
+           error: str | None = None, source: str = "risk") -> None:
+    """Leave a `tool_call` event for a Dropi lookup of the risk assessment or the carrier choice
+    at dispatch (same shape as the worker's), so the order's MCP history shows the quote and the
+    fingerprint too. An identical call within the last hour is not recorded again."""
     data: dict = {"server": "dropi", "tool": tool, "args": args, "summary": summary[:140],
                   "ok": error is None, "ms": int((time.monotonic() - started) * 1000)}
     if error is not None:
         data["error"] = safe_error(error, 500)
-    add_event(order, "tool_call", "risk", data)
+    if _repeats_last_trace(order, data):
+        return
+    add_event(order, "tool_call", source, data)
+
+
+def _pick_summary(order: Order, pick: CarrierPick) -> str:
+    """"ENVIA $16.257 (más barata con sede propia)": what was chosen and why."""
+    if pick.chosen is None:
+        return pick.reason or "ninguna transportadora utilizable"
+    if pick.office and named_carrier(f"{order.address1} {order.address2 or ''}", [pick.chosen]):
+        why = "la nombrada en la dirección"
+    elif pick.note:
+        why = "más barata con sede propia"
+    else:
+        why = "más barata"
+    return f"{pick.chosen.carrier} {format_cop(pick.chosen.cost)} ({why})"
+
+
+def city_note(order: Order) -> str:
+    return (f"Dropi no reconoce la ciudad '{order.city}' en {order.department}: "
+            "pide el municipio")
 
 
 async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVerdict:
@@ -273,9 +319,7 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
                   "products": [p["id"] for p in products]}
     started = time.monotonic()
     try:
-        quotes: list | None = list(
-            await dropi.quote_shipping(order.city, order.department, products)
-        )
+        quotes: list | None = await dropi.quote_shipping(order.city, order.department, products)
         _trace(order, "quote_shipping", quote_args, f"{len(quotes)} transportadoras", started)
     except DropiError as exc:
         # An MCP failure is not "no coverage": skip R4, keep R3 and leave a visible warning.
@@ -285,6 +329,13 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
         warning = f"R4 sin verificar: Dropi falló al cotizar ({safe_error(detail, 200)})"
         data = {"quote_error": safe_error(detail, 500)}
     if quotes is not None:
+        if not quotes and getattr(quotes, "city_found", True) is False:
+            # Dropi has no city by this name: not "no coverage". The worker asks the customer.
+            return RiskVerdict(
+                ok=False, level="yellow", reason=city_note(order),
+                data={"city_unrecognized": True, "city": order.city,
+                      "department": order.department},
+            )
         if not quotes:
             return RiskVerdict(ok=False, level="red",
                                reason="R4: ninguna transportadora cubre el destino")
@@ -294,6 +345,9 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
                             "direct": q.direct} for q in quotes]}
         if office:
             data["office_pickup"] = True
+        dropi_city = getattr(quotes, "dropi_city", "")
+        if dropi_city and _plain(dropi_city) != _plain(order.city):
+            data["dropi_city"] = dropi_city  # Dropi's spelling ("Bogota D.C." -> "BOGOTA")
         if chosen is None:
             data.update({"carrier": cheapest.carrier, "carrier_id": cheapest.carrier_id,
                          "freight": cheapest.cost})

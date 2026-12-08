@@ -8,6 +8,14 @@ from app.services.validation import OrderFacts, Outcome, missing_fields, validat
 REVIEWABLE = (OrderStatus.RECEIVED, OrderStatus.NEEDS_INFO, OrderStatus.EXCEPTION)
 
 
+def city_unrecognized(order: Order) -> bool:
+    """True while the last `city_unrecognized` event (Dropi has no such city) names the order's
+    current city and department; fixing the city clears it, so the order revalidates itself."""
+    last = next((e.data for e in reversed(order.events) if e.type == "city_unrecognized"), None)
+    return bool(last) and (last.get("city"), last.get("department")) == (
+        order.city, order.department)
+
+
 def facts_of(order: Order) -> OrderFacts:
     return OrderFacts(
         customer_name=order.customer_name,
@@ -16,6 +24,7 @@ def facts_of(order: Order) -> OrderFacts:
         city=order.city,
         address1=order.address1,
         address2=order.address2,
+        city_unrecognized=city_unrecognized(order),
     )
 
 

@@ -25,3 +25,7 @@ dist/
 .DS_Store
 .idea/
 .claude/
+
+# Database dumps (never commit)
+backups/
+*.dump

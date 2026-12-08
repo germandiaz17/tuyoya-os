@@ -262,6 +262,16 @@ async def send_confirmation(ctx: dict, order_id: int, immediate: bool = False) -
         if order is None or order.status != OrderStatus.VALIDATED or not order.phone:
             return "skipped"
         verdict = await assess(order, get_dropi(), settings)
+        if verdict.data.get("city_unrecognized"):
+            # Dropi has no such city: ask the customer for the municipality (missing-data flow)
+            # instead of sending a confirmation for an order that cannot ship.
+            add_event(order, "city_unrecognized", "system", {
+                "city": order.city, "department": order.department,
+                "message": verdict.reason})
+            status = review(order, settings)
+            await session.commit()
+            await _follow_up(ctx, order_id, status, tag=":city")
+            return "needs_city" if status == OrderStatus.NEEDS_INFO else str(status)
         if verdict.warning:
             add_event(order, "risk_warning", "system",
                       {"rule": "R3" if "fingerprint_error" in verdict.data else "R4",

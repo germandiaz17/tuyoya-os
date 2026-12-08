@@ -6,7 +6,7 @@
 - Dropi MCP tools used in the production flow: <!-- metric:dropi_tools_production -->9<!-- /metric --> of the <!-- metric:dropi_tools_referenced -->11<!-- /metric --> referenced in the code (`list_statuses` was used offline; `list_products` and `list_categories` only exist in the simulator). Table in section 4.
 - Before creating a Dropi order it searches for the customer's orders with `list_orders`, because Shopify's Dropi app may have uploaded it already. A failed lookup never creates an order.
 - The dispatch calls (`list_orders`, `create_order`), the `get_order` reads that bring a new Dropi status and the chat assistant's tool calls leave a `tool_call` event on the order (tool, summary, ok, milliseconds), visible in the panel. The R3 and R4 lookups are recorded in `risk_assessed` and `risk_warning` events.
-- Backend tests: <!-- metric:tests_collected -->770<!-- /metric --> collected cases in <!-- metric:test_files -->46<!-- /metric --> files, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They run without network or secrets.
+- Backend tests: <!-- metric:tests_collected -->785<!-- /metric --> collected cases in <!-- metric:test_files -->49<!-- /metric --> files, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They run without network or secrets.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> test files. The PWA is installable and receives Web Push, but has no offline cache.
 - Try it without credentials: `make demo` (two commands, section 2). Interactive API docs in the demo: http://127.0.0.1:8001/docs.
 - This file maps each claim to code, a test and a command. Numbers come from a script (`make verify`), not from memory.
@@ -171,12 +171,12 @@ Todas salen de comandos; `make verify` las recalcula y falla si algún valor de 
 
 | Métrica | Valor |
 |---|---|
-| Casos de prueba recolectados (`pytest --co -q`) | <!-- metric:tests_collected -->770<!-- /metric --> |
-| Archivos de prueba del backend | <!-- metric:test_files -->46<!-- /metric --> |
+| Casos de prueba recolectados (`pytest --co -q`) | <!-- metric:tests_collected -->785<!-- /metric --> |
+| Archivos de prueba del backend | <!-- metric:test_files -->49<!-- /metric --> |
 | Casos del clasificador de estados (dentro del total anterior) | <!-- metric:classifier_cases -->188<!-- /metric --> |
-| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->12803<!-- /metric --> |
-| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->7631<!-- /metric --> |
-| Líneas de TypeScript del frontend | <!-- metric:ts_lines -->3832<!-- /metric --> |
+| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->12975<!-- /metric --> |
+| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->7871<!-- /metric --> |
+| Líneas de TypeScript del frontend | <!-- metric:ts_lines -->3847<!-- /metric --> |
 | Módulos de Python no vacíos en `backend/app` | <!-- metric:py_app_modules -->53<!-- /metric --> |
 | Operaciones HTTP en OpenAPI | <!-- metric:http_operations -->45<!-- /metric --> |
 | Rutas en OpenAPI | <!-- metric:http_paths -->40<!-- /metric --> |
@@ -188,14 +188,14 @@ Todas salen de comandos; `make verify` las recalcula y falla si algún valor de 
 | Herramientas de Dropi: en el código / en producción | <!-- metric:dropi_tools_referenced -->11<!-- /metric --> / <!-- metric:dropi_tools_production -->9<!-- /metric --> |
 | Reglas automatizadas (R1, R2, R3, R4, R5, R12) | <!-- metric:automated_rules -->8<!-- /metric --> |
 | Migraciones de base de datos | <!-- metric:migrations -->5<!-- /metric --> |
-| Campos de configuración (`Settings`) | <!-- metric:settings_fields -->65<!-- /metric --> |
+| Campos de configuración (`Settings`) | <!-- metric:settings_fields -->66<!-- /metric --> |
 | Páginas del panel | <!-- metric:panel_pages -->7<!-- /metric --> |
 | Archivos de prueba del frontend | <!-- metric:frontend_spec_files -->0<!-- /metric --> |
 
 Notas para leerlas bien:
 
 - Las líneas se cuentan con `wc -l`: incluyen líneas en blanco y comentarios.
-- Los <!-- metric:classifier_cases -->188<!-- /metric --> casos del clasificador están **dentro** de los <!-- metric:tests_collected -->770<!-- /metric -->: es un solo test parametrizado, uno por línea del fixture.
+- Los <!-- metric:classifier_cases -->188<!-- /metric --> casos del clasificador están **dentro** de los <!-- metric:tests_collected -->785<!-- /metric -->: es un solo test parametrizado, uno por línea del fixture.
 - Los tests usan SQLite en memoria; en producción la base es Postgres. Las diferencias de motor (por ejemplo, el bloqueo de fila de `send_confirmation`) no se ejercitan con SQLite.
 - El frontend no tiene tests automáticos (<!-- metric:frontend_spec_files -->0<!-- /metric -->). Lo único que se comprueba del frontend en CI es que compila.
 

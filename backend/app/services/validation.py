@@ -35,6 +35,7 @@ class OrderFacts:
     city: str
     address1: str
     address2: str = ""
+    city_unrecognized: bool = False  # Dropi found no city by this name (see risk.assess)
 
 
 @dataclass(slots=True)
@@ -190,7 +191,7 @@ def missing_fields(facts: OrderFacts, require_neighborhood: bool = True) -> list
     if not facts.phone:
         missing.append("teléfono")
     city = facts.city.strip()
-    if not city or re.search(r"\d", city) or len(city) > 40:
+    if not city or re.search(r"\d", city) or len(city) > 40 or facts.city_unrecognized:
         missing.append("ciudad")
     if not address_is_complete(facts.address1, facts.address2):
         missing.append("dirección completa")

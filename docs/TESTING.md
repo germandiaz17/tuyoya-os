@@ -4,7 +4,7 @@ Este documento explica cómo correr las pruebas del backend, con qué dobles cor
 
 ## Resumen
 
-- <!-- metric:tests_collected -->770<!-- /metric --> casos recolectados en <!-- metric:test_files -->46<!-- /metric --> archivos de `backend/tests/`.
+- <!-- metric:tests_collected -->785<!-- /metric --> casos recolectados en <!-- metric:test_files -->49<!-- /metric --> archivos de `backend/tests/`.
 - <!-- metric:classifier_cases -->188<!-- /metric --> de esos casos son un solo test parametrizado (`tests/test_dropi_status.py::test_every_dropi_status_is_classified_or_informational`): uno por cada línea del fixture `backend/tests/fixtures/dropi_statuses.txt`, que son los textos de estado reales de Dropi. No son 188 escenarios distintos: es una sola comprobación repetida sobre cada texto.
 - Los tests no usan red ni secretos. La base es SQLite en memoria; en producción es Postgres.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> archivos de prueba. El frontend solo se comprueba compilando (`make build`).
@@ -67,6 +67,9 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 | `tests/test_assistant_tools.py` | 15 | Herramientas del asistente: cotizar, estado del envío, confirmar con reglas de riesgo, pasar a humano, herramientas de Dropi solo con el MCP conectado. |
 | `tests/test_auth.py` | 4 | Token firmado y manipulado, rutas protegidas, inicio de sesión correcto e incorrecto. |
 | `tests/test_board.py` | 5 | Tablero de tareas y servidor MCP de agentes: flujo con puerta de aprobación, nombre obligatorio, endpoint oculto sin token. |
+| `tests/test_backup_health.py` | 6 | Respaldo diario: verde si el último respaldo salió bien hace menos de 26 h, amarillo sin respaldos o viejo, rojo si falló o tiene más de 50 h; alerta con clave propia. |
+| `tests/test_carrier_trace.py` | 3 | La cotización con que se elige la transportadora al despachar queda en el historial MCP (éxito y error) y no se repiten trazas idénticas. |
+| `tests/test_city_check.py` | 6 | Ciudad que Dropi no reconoce: se pide el municipio al cliente en vez de confirmar; otra ortografía no bloquea; Dropi caído es solo advertencia; limpieza de "Cali Valle" o "Bogotá D.C." antes de buscar. |
 | `tests/test_conversations.py` | 7 | Bandeja de chats: orden por último mensaje, hilo, ventana de 24 horas, envío y fallo (502). |
 | `tests/test_demo_api.py` | 14 | API de demo: 404 fuera de demo, login, validaciones, reinicio con y sin pedidos reales, integraciones simuladas e híbridas. |
 | `tests/test_demo_config.py` | 3 | Valores por defecto del modo demo y que nunca pisan el `.env`. |

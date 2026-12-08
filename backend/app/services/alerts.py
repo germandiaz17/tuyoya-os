@@ -21,6 +21,7 @@ TITLES = {
     "assistant": "El asistente de WhatsApp no está respondiendo",
     "whatsapp": "WhatsApp no está enviando mensajes",
     "shopify": "Shopify con problemas",
+    "backup": "El respaldo diario de la base de datos falló",
     "dropi_wallet": "La wallet de Dropi no tiene saldo para crear pedidos",
 }
 ACTION_URL = "/integraciones"

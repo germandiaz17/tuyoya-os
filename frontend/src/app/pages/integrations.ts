@@ -146,6 +146,16 @@ const ROLE: Record<string, string> = {
               <p class="hint">{{ hint[i.key] || 'Se configura en el archivo .env del servidor.' }}</p>
             </section>
           }
+          @for (h of extraHealth(); track h.key) {
+            <section class="card mini" [attr.aria-label]="h.name">
+              <div class="hd">
+                <span class="dot" [class]="DOT[h.status]"></span>
+                <h2>{{ h.name }}</h2>
+              </div>
+              <span class="hdetail" [class]="DOT[h.status]">{{ h.detail }}</span>
+              <p class="hint">Se guarda en la carpeta backups del servidor.</p>
+            </section>
+          }
         </div>
       }
     </main>
@@ -170,6 +180,11 @@ export class Integrations implements OnInit {
   flash = signal<{ text: string; err: boolean } | null>(null);
   dropi = computed(() => this.items().find((i) => i.key === 'dropi') ?? null);
   others = computed(() => this.items().filter((i) => i.key !== 'dropi'));
+  /** Health entries that are not an integration (e.g. the daily backup): shown as their own card. */
+  extraHealth = computed(() => {
+    const known = new Set(this.items().map((i) => HEALTH_KEY[i.key] ?? i.key));
+    return this.healthItems().filter((h) => !known.has(h.key));
+  });
 
   ngOnInit() {
     const q = this.route.snapshot.queryParamMap;

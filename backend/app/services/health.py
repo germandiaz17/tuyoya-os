@@ -6,8 +6,10 @@ Shopify webhook receipt. `check_health(ctx)` runs every 10 minutes: it raises an
 every 6 h, see alerts.py) when an integration is down and clears it when it recovers.
 """
 
+import json
 import logging
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
@@ -22,7 +24,14 @@ log = logging.getLogger(__name__)
 
 WINDOW = timedelta(hours=2)
 # Health key -> alert key. The worker already raises "assistant" when the assistant fails.
-ALERT_KEYS = {"whatsapp": "whatsapp", "anthropic": "assistant", "shopify": "shopify"}
+ALERT_KEYS = {
+    "whatsapp": "whatsapp",
+    "anthropic": "assistant",
+    "shopify": "shopify",
+    "backup": "backup",
+}
+BACKUP_OK_HOURS = 26
+BACKUP_DOWN_HOURS = 50
 # Dropi is alerted by the keepalive / OAuth refresh itself; health only reports it.
 
 
@@ -155,10 +164,44 @@ async def _shopify(session: AsyncSession, settings: Settings, now: datetime) -> 
     return _item("shopify", "Shopify", "ok", f"Último pedido recibido {_ago(last, now)}", now)
 
 
+def _backup(settings: Settings, now: datetime) -> dict[str, Any]:
+    """Daily pg_dump written by the `backup` service: last_backup.json in `backup_dir`."""
+    name = "Respaldo diario"
+    path = Path(settings.backup_dir) / "last_backup.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+    except FileNotFoundError:
+        return _item("backup", name, "warn", "Sin respaldos todavía", now)
+    except (OSError, ValueError):
+        return _item("backup", name, "warn", "No se puede leer last_backup.json", now)
+    if not data.get("ok"):
+        error = str(data.get("error") or "error desconocido")
+        return _item("backup", name, "down", f"El respaldo falló: {error}"[:140], now)
+    try:
+        moment = _aware(datetime.fromisoformat(str(data.get("time", "")).replace("Z", "+00:00")))
+    except ValueError:
+        moment = None
+    if moment is None:
+        return _item("backup", name, "warn", "last_backup.json sin fecha válida", now)
+    hours = max((now - moment).total_seconds() / 3600, 0)
+    try:
+        size = f" · {int(data.get('size_bytes') or 0) / 1_000_000:.1f} MB"
+    except (TypeError, ValueError):
+        size = ""
+    detail = f"Último respaldo hace {int(hours)} h{size}"
+    if hours >= BACKUP_DOWN_HOURS:
+        return _item("backup", name, "down", detail, now)
+    if hours >= BACKUP_OK_HOURS:
+        return _item("backup", name, "warn", detail, now)
+    return _item("backup", name, "ok", detail, now)
+
+
 async def check_integrations(
     session: AsyncSession, settings: Settings | None = None, now: datetime | None = None
 ) -> list[dict[str, Any]]:
-    """Status of Dropi, WhatsApp, Anthropic and Shopify from what is already recorded."""
+    """Status of Dropi, WhatsApp, Anthropic, Shopify and the daily backup (what is recorded)."""
     settings = settings or get_settings()
     now = now or datetime.now(UTC)
     return [
@@ -166,6 +209,7 @@ async def check_integrations(
         await _whatsapp(session, settings, now),
         await _anthropic(session, settings, now),
         await _shopify(session, settings, now),
+        _backup(settings, now),
     ]
 
 

@@ -1,4 +1,4 @@
-"""Core data model: orders, their event log, messages and the settings table.
+"""Core data model: orders, their event log, messages, the settings table, the board and stock.
 
 Why: the panel shows the full history of an order and the system is audited from it.
 Invariants:
@@ -21,6 +21,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -297,3 +298,23 @@ class TaskComment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     task: Mapped[Task] = relationship(back_populates="comments")
+
+
+class StockSnapshot(Base):
+    """The supplier's stock of one Dropi product (or one of its variations) at a given time.
+
+    `variation_id` is null for the product total. Read by `app.services.stock`.
+    """
+
+    __tablename__ = "stock_snapshots"
+    __table_args__ = (
+        Index("ix_stock_snapshots_product_taken", "dropi_product_id", "variation_id", "taken_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_key: Mapped[str] = mapped_column(String(60))  # keyword of DROPI_PRODUCT_MAP
+    dropi_product_id: Mapped[int] = mapped_column(BigInteger)
+    variation_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    label: Mapped[str] = mapped_column(String(120), default="")
+    stock: Mapped[int] = mapped_column(Integer)
+    taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

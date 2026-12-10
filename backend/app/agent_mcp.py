@@ -9,7 +9,7 @@ notice to a customer (`enviar_aviso`) and confirm or cancel an order that has no
 (`cambiar_estado_pedido`). Every one of those actions is signed with the agent's name in the
 order history. They never publish anything: the owner does that.
 Invariants:
-- 16 tools (`@mcp.tool`); their descriptions are explicit and are what the agent reads.
+- 17 tools (`@mcp.tool`); their descriptions are explicit and are what the agent reads.
 - Orders are read-only for agents except the explicit actions above; shipped orders cannot
   be touched.
 Tests: tests/test_agent_orders.py, tests/test_board.py
@@ -445,6 +445,15 @@ async def comentar_tarea(agente: str, id: int, comentario: str) -> dict[str, Any
         await board.add_comment(session, task, _agent(agente), comentario)
         await session.commit()
         return board.task_dict(await board.get_task(session, id), with_comments=True)
+
+
+@mcp.tool(description="Termómetro de stock por producto: días de operación que quedan con el stock "
+          "del proveedor en Dropi, nivel y acción sugerida.")
+async def ver_stock() -> dict[str, Any]:
+    from app.services import stock
+
+    async with SessionLocal() as session:
+        return await stock.assess(session, get_settings())
 
 
 @mcp.tool(description="Lista los productos con su etapa y datos.")

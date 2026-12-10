@@ -193,3 +193,24 @@ export function nextStep(o: Order, events: OrderEvent[] = []): NextStep {
       return { what: reason || statusLabel(o.status), suggest: 'Pedido cerrado.', cta: '', action: 'none', tone: tone(o.status) };
   }
 }
+
+/** Stock thermometer: level -> tone (ok green, watch yellow, risk orange~amber, critical red, out/unknown gray). */
+export const STOCK_TONE: Record<string, string> = { ok: 'green', watch: 'amber', risk: 'orange', critical: 'red', out: 'gray', unknown: 'gray' };
+export const stockTone = (level: string | null | undefined): string => STOCK_TONE[level ?? ''] ?? 'gray';
+/** "≈ 12 días" for a days-of-coverage number; "Sin datos" when unknown. */
+export function daysText(d: number | null | undefined): string {
+  if (d == null) return 'Sin datos';
+  if (d >= 100) return '≈ 99+ días';
+  const n = d < 10 ? Math.round(d * 10) / 10 : Math.round(d);
+  return `≈ ${n.toLocaleString('es-CO')} ${n === 1 ? 'día' : 'días'}`;
+}
+
+/** "se agota aprox. el vie 11 dic" from a YYYY-MM-DD date (Bogotá); '' when unknown. */
+export function runsOutText(date: string | null | undefined, out = false): string {
+  if (out) return 'Agotado hoy';
+  if (!date) return '';
+  const [y, m, d] = date.split('-').map(Number);
+  const day = new Date(y, m - 1, d);
+  const txt = day.toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\./g, '').replace(',', '');
+  return `se agota aprox. el ${txt}`;
+}

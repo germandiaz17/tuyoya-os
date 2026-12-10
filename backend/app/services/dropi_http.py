@@ -267,5 +267,8 @@ class HttpDropi:
     async def product_costs(self, wanted: dict[int, str]) -> dict[int, float]:
         return {}  # the legacy API has no catalog call; costs come from DROPI_PRODUCT_COST
 
+    async def product_stock(self, wanted: dict[int, str]) -> dict[int, Any]:
+        return {}  # the legacy API cannot read the catalog stock
+
     async def wallet_balance(self) -> int | None:
         return None

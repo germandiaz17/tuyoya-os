@@ -4,14 +4,14 @@ Pipeline: a new order is validated (R1, R2, R5) and ends as validated / needs_in
 Validated orders get the risk rules (R4, R3) and the WhatsApp confirmation template (respecting
 quiet hours); orders missing data get a request for it; customer replies are read by the chat
 assistant. Confirmed orders are linked or created in Dropi by `dispatch_confirmed`.
-Jobs (WorkerSettings.functions, 16): process_new_order, revalidate_order, revalidate_waiting,
+Jobs (WorkerSettings.functions, 17): process_new_order, revalidate_order, revalidate_waiting,
 send_confirmation, send_missing_info, remind_confirmation, answer_customer, send_ack,
 sweep_shipments, push_attention, dispatch_confirmed, send_auto_notice, sync_statuses,
-dropi_keepalive, follow_up_notices, check_health.
-Crons (9 entries): sweep_shipments at 08:00 and 19:30 Bogotá, push_attention and
+dropi_keepalive, follow_up_notices, check_health, stock_snapshot.
+Crons (10 entries): sweep_shipments at 08:00 and 19:30 Bogotá, push_attention and
 dispatch_confirmed every minute, sync_statuses every 15 minutes, dropi_keepalive every 5
 minutes, revalidate_waiting hourly at minute 5, follow_up_notices hourly at minute 20, check_health
-every 10 minutes.
+every 10 minutes, stock_snapshot every 3 hours at minute 45.
 Invariants:
 - `list_orders` runs before every `create_order`: an existing Dropi order is linked, not created.
 - If Dropi cannot be asked (or errors), nothing is created and the next minute tries again.
@@ -693,6 +693,29 @@ async def dropi_keepalive(ctx: dict) -> str:
     return "ok"
 
 
+async def stock_snapshot(ctx: dict) -> str:
+    """Every 3 hours (and on demand): read the supplier's stock in Dropi, rate every product and
+    push when one gets worse. A Dropi failure is logged, never raised past the job."""
+    from app.services import stock
+
+    dropi = get_dropi()
+    if not dropi.configured:
+        return "not_configured"
+    settings = get_settings()
+    async with SessionLocal() as session:
+        try:
+            rows = await stock.take_snapshot(session, dropi, settings)
+        except Exception as exc:  # noqa: BLE001 - Dropi down must not retry-storm the worker
+            await session.rollback()
+            log.warning("stock_snapshot: %s", safe_error(exc))
+            return "error"
+        notified = await stock.notify_changes(
+            session, settings, await stock.assess(session, settings)
+        )
+    log.info("stock_snapshot: %s rows, %s notified", rows, len(notified))
+    return "ok"
+
+
 async def sync_statuses(ctx: dict) -> str:
     """Every 15 minutes: copy Dropi's status of every open order into TuyOS."""
     dropi = get_dropi()
@@ -1127,6 +1150,7 @@ class WorkerSettings:
         dropi_keepalive,
         follow_up_notices,
         check_health,
+        stock_snapshot,
     ]
     # 08:00 and 19:30 Bogotá (UTC-5, no daylight saving) = 13:00 and 00:30 UTC.
     cron_jobs = [
@@ -1139,6 +1163,8 @@ class WorkerSettings:
         cron(dropi_keepalive, name="dropi_keepalive", minute=set(range(0, 60, 5)), second=20),
         cron(follow_up_notices, name="follow_up_notices", minute=20, second=50),
         cron(check_health, name="check_health", minute={0, 10, 20, 30, 40, 50}, second=5),
+        cron(stock_snapshot, name="stock_snapshot", hour={0, 3, 6, 9, 12, 15, 18, 21}, minute=45,
+             second=15),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     max_tries = 5

@@ -6,7 +6,7 @@
 - Dropi MCP tools used in the production flow: <!-- metric:dropi_tools_production -->9<!-- /metric --> of the <!-- metric:dropi_tools_referenced -->11<!-- /metric --> referenced in the code (`list_statuses` was used offline; `list_products` and `list_categories` only exist in the simulator). Table in section 4.
 - Before creating a Dropi order it searches for the customer's orders with `list_orders`, because Shopify's Dropi app may have uploaded it already. A failed lookup never creates an order.
 - The dispatch calls (`list_orders`, `create_order`), the `get_order` reads that bring a new Dropi status and the chat assistant's tool calls leave a `tool_call` event on the order (tool, summary, ok, milliseconds), visible in the panel. The R3 and R4 lookups are recorded in `risk_assessed` and `risk_warning` events.
-- Backend tests: <!-- metric:tests_collected -->804<!-- /metric --> collected cases in <!-- metric:test_files -->50<!-- /metric --> files, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They run without network or secrets.
+- Backend tests: <!-- metric:tests_collected -->841<!-- /metric --> collected cases in <!-- metric:test_files -->51<!-- /metric --> files, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They run without network or secrets.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> test files. The PWA is installable and receives Web Push, but has no offline cache.
 - Try it without credentials: `make demo` (two commands, section 2). Interactive API docs in the demo: http://127.0.0.1:8001/docs.
 - This file maps each claim to code, a test and a command. Numbers come from a script (`make verify`), not from memory.
@@ -79,7 +79,7 @@ Los criterios son los habituales en una evaluación de hackatón. Si el reglamen
 | Un solo clasificador traduce los textos de estado de Dropi a los <!-- metric:order_statuses -->16<!-- /metric --> estados de TuyOS, y un solo punto de entrada (`apply_shipment`) aplica el cambio. El fixture tiene <!-- metric:classifier_cases -->188<!-- /metric --> textos reales y hay un caso por cada uno. | `backend/app/services/dropi_status.py:classify`, `backend/app/services/shipments.py:apply_shipment` | `tests/test_dropi_status.py::test_every_dropi_status_is_classified_or_informational`, `tests/test_dropi_status.py::test_broken_encoding_variants` | `pytest tests/test_dropi_status.py -q` |
 | El simulador de Dropi está en la capa de sesión MCP: el código de producción (`McpDropi`, el parser TOON, las reglas, el despacho) corre igual en la demo. | `backend/app/services/demo_dropi.py:DemoMcpSession` | `tests/test_demo_dropi.py::test_every_tool_answers_in_toon_that_parses`, `tests/test_demo_dropi.py::test_create_and_get_order_through_the_real_client` | `pytest tests/test_demo_dropi.py -q` |
 | En modo híbrido (con un MCP real conectado) las consultas van al Dropi real y los pedidos siguen simulados. | `backend/app/services/demo_dropi.py:DemoMcpSession` | `tests/test_demo_dropi.py::test_hybrid_routing_sends_lookups_to_the_real_mcp_but_never_orders` | `pytest tests/test_demo_dropi.py -q` |
-| TuyOS expone su propio servidor MCP (<!-- metric:agent_mcp_tools -->16<!-- /metric --> herramientas) para agentes de IA, detrás de un token en la ruta. | `backend/app/agent_mcp.py:AgentGate` | `tests/test_board.py::test_agent_task_flow_and_gate`, `tests/test_board.py::test_agent_endpoint_hidden_without_token` | `pytest tests/test_board.py tests/test_agent_orders.py -q` |
+| TuyOS expone su propio servidor MCP (<!-- metric:agent_mcp_tools -->17<!-- /metric --> herramientas) para agentes de IA, detrás de un token en la ruta. | `backend/app/agent_mcp.py:AgentGate` | `tests/test_board.py::test_agent_task_flow_and_gate`, `tests/test_board.py::test_agent_endpoint_hidden_without_token` | `pytest tests/test_board.py tests/test_agent_orders.py -q` |
 | Ante una novedad de entrega, TuyOS lee la respuesta del cliente y prepara la acción exacta (reofrecer, devolver, abrir caso CAS); el dueño la ejecuta en Dropi. | `backend/app/services/novelty.py:novelty_action` | `tests/test_novelty.py::test_reply_decides_action`, `tests/test_novelty.py::test_office_builds_cas_text` | `pytest tests/test_novelty.py -q` |
 
 ### 3.3 Impacto operativo (mecánica, sin cifras)
@@ -145,7 +145,7 @@ Los límites conocidos de seguridad están en la sección 7 y en [SECURITY.md](S
 | La demo recorre el flujo completo (pedido, riesgo, confirmación, Dropi, guía, novedad, entrega) con el código real contra el simulador. | `backend/app/api/demo.py`, `frontend/src/app/pages/demo.ts` | `tests/test_demo_flow.py::test_full_flow_through_the_api` | `pytest tests/test_demo_flow.py -q` |
 | La demo incluye escenarios: cliente riesgoso (R3), datos faltantes y pedido que Shopify ya subió a Dropi. | `backend/app/services/demo.py` | `tests/test_demo_flow.py::test_risky_scenario_goes_to_exception_r3`, `tests/test_demo_flow.py::test_missing_data_scenario_asks_for_the_neighborhood` | `pytest tests/test_demo_flow.py -q` |
 | La semilla de demo deja 10 pedidos en estados distintos y se puede reiniciar. | `backend/app/services/demo_seed.py` | `tests/test_demo_seed.py::test_seed_leaves_the_ten_states`, `tests/test_demo_seed.py::test_reset_then_seed_gives_the_same_result` | `pytest tests/test_demo_seed.py -q` |
-| El panel tiene <!-- metric:panel_pages -->7<!-- /metric --> páginas (incluido el acceso), tema claro y oscuro, y notificaciones Web Push. | `frontend/src/app/app.routes.ts`, `frontend/public/sw.js` | `tests/test_push.py::test_notify_once_per_arrival` (la parte del servidor) | `pytest tests/test_push.py -q` |
+| El panel tiene <!-- metric:panel_pages -->8<!-- /metric --> páginas (incluido el acceso), tema claro y oscuro, y notificaciones Web Push. | `frontend/src/app/app.routes.ts`, `frontend/public/sw.js` | `tests/test_push.py::test_notify_once_per_arrival` (la parte del servidor) | `pytest tests/test_push.py -q` |
 
 ## 4. Las herramientas del MCP de Dropi
 
@@ -171,31 +171,31 @@ Todas salen de comandos; `make verify` las recalcula y falla si algún valor de 
 
 | Métrica | Valor |
 |---|---|
-| Casos de prueba recolectados (`pytest --co -q`) | <!-- metric:tests_collected -->804<!-- /metric --> |
-| Archivos de prueba del backend | <!-- metric:test_files -->50<!-- /metric --> |
+| Casos de prueba recolectados (`pytest --co -q`) | <!-- metric:tests_collected -->841<!-- /metric --> |
+| Archivos de prueba del backend | <!-- metric:test_files -->51<!-- /metric --> |
 | Casos del clasificador de estados (dentro del total anterior) | <!-- metric:classifier_cases -->188<!-- /metric --> |
-| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->13576<!-- /metric --> |
-| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->8212<!-- /metric --> |
-| Líneas de TypeScript del frontend | <!-- metric:ts_lines -->3937<!-- /metric --> |
-| Módulos de Python no vacíos en `backend/app` | <!-- metric:py_app_modules -->54<!-- /metric --> |
-| Operaciones HTTP en OpenAPI | <!-- metric:http_operations -->45<!-- /metric --> |
-| Rutas en OpenAPI | <!-- metric:http_paths -->40<!-- /metric --> |
-| Herramientas del servidor MCP de TuyOS | <!-- metric:agent_mcp_tools -->16<!-- /metric --> |
+| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->14237<!-- /metric --> |
+| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->8674<!-- /metric --> |
+| Líneas de TypeScript del frontend | <!-- metric:ts_lines -->4199<!-- /metric --> |
+| Módulos de Python no vacíos en `backend/app` | <!-- metric:py_app_modules -->56<!-- /metric --> |
+| Operaciones HTTP en OpenAPI | <!-- metric:http_operations -->47<!-- /metric --> |
+| Rutas en OpenAPI | <!-- metric:http_paths -->42<!-- /metric --> |
+| Herramientas del servidor MCP de TuyOS | <!-- metric:agent_mcp_tools -->17<!-- /metric --> |
 | Herramientas del asistente de chat (de ellas, con Dropi) | <!-- metric:assistant_tools -->7<!-- /metric --> (<!-- metric:assistant_dropi_tools -->3<!-- /metric -->) |
-| Funciones registradas en el worker | <!-- metric:worker_jobs -->16<!-- /metric --> |
-| Entradas de cron del worker | <!-- metric:cron_entries -->9<!-- /metric --> |
+| Funciones registradas en el worker | <!-- metric:worker_jobs -->17<!-- /metric --> |
+| Entradas de cron del worker | <!-- metric:cron_entries -->10<!-- /metric --> |
 | Estados del pedido | <!-- metric:order_statuses -->16<!-- /metric --> |
 | Herramientas de Dropi: en el código / en producción | <!-- metric:dropi_tools_referenced -->11<!-- /metric --> / <!-- metric:dropi_tools_production -->9<!-- /metric --> |
 | Reglas automatizadas (R1, R2, R3, R4, R5, R12) | <!-- metric:automated_rules -->8<!-- /metric --> |
-| Migraciones de base de datos | <!-- metric:migrations -->5<!-- /metric --> |
-| Campos de configuración (`Settings`) | <!-- metric:settings_fields -->66<!-- /metric --> |
-| Páginas del panel | <!-- metric:panel_pages -->7<!-- /metric --> |
+| Migraciones de base de datos | <!-- metric:migrations -->6<!-- /metric --> |
+| Campos de configuración (`Settings`) | <!-- metric:settings_fields -->72<!-- /metric --> |
+| Páginas del panel | <!-- metric:panel_pages -->8<!-- /metric --> |
 | Archivos de prueba del frontend | <!-- metric:frontend_spec_files -->0<!-- /metric --> |
 
 Notas para leerlas bien:
 
 - Las líneas se cuentan con `wc -l`: incluyen líneas en blanco y comentarios.
-- Los <!-- metric:classifier_cases -->188<!-- /metric --> casos del clasificador están **dentro** de los <!-- metric:tests_collected -->804<!-- /metric -->: es un solo test parametrizado, uno por línea del fixture.
+- Los <!-- metric:classifier_cases -->188<!-- /metric --> casos del clasificador están **dentro** de los <!-- metric:tests_collected -->841<!-- /metric -->: es un solo test parametrizado, uno por línea del fixture.
 - Los tests usan SQLite en memoria; en producción la base es Postgres. Las diferencias de motor (por ejemplo, el bloqueo de fila de `send_confirmation`) no se ejercitan con SQLite.
 - El frontend no tiene tests automáticos (<!-- metric:frontend_spec_files -->0<!-- /metric -->). Lo único que se comprueba del frontend en CI es que compila.
 

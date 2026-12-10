@@ -20,6 +20,7 @@ const LINKS = [
   { path: '/resumen', icon: 'home', label: 'Hoy' },
   { path: '/pedidos', icon: 'box', label: 'Pedidos' },
   { path: '/chats', icon: 'chat', label: 'Chats' },
+  { path: '/stock', icon: 'thermo', label: 'Stock' },
   { path: '/tablero', icon: 'board', label: 'Tablero' },
   { path: '/integraciones', icon: 'plug', label: 'Integraciones' },
 ];

@@ -1,20 +1,21 @@
 /**
  * "Hoy" page: order counts by group, the attention queue (what needs a human decision) and the
  * result of the last shipment sweep. Data from /api/orders/summary and /api/sweeps/last, reloaded
- * every 15 s; "Revisar envíos" queues a sweep through POST /api/sweeps/run.
+ * every 15 s; "Revisar envíos" queues a sweep through POST /api/sweeps/run. A "Stock" card lists the
+ * products at risk/critical/out from /api/stock (reloaded at most once a minute; hidden when none).
  */
 
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
-import { Api, BoardTask, Order, Summary, Sweep, SweepItem } from '../api';
+import { Api, BoardTask, Order, StockProduct, Summary, Sweep, SweepItem } from '../api';
 import { Icon } from '../icon';
 import { Onboarding } from '../onboarding';
 import { Notifications } from '../notifications';
 import { Palette } from '../palette';
 import { Theme } from '../theme';
 import { TRAFFIC_LABEL, TRAFFIC_LEVELS, TrafficDot } from '../traffic';
-import { DROPI_ORDERS_URL, GROUPS, dropiNote, needsDropiConfirm, STATUS_LABEL, ago, firstName, fullDate, initials, money, productLabel, properName, step, today, tone } from '../ui';
+import { DROPI_ORDERS_URL, GROUPS, daysText, runsOutText, stockTone, dropiNote, needsDropiConfirm, STATUS_LABEL, ago, firstName, fullDate, initials, money, productLabel, properName, step, today, tone } from '../ui';
 
 @Component({
   selector: 'app-summary',
@@ -169,6 +170,20 @@ import { DROPI_ORDERS_URL, GROUPS, dropiNote, needsDropiConfirm, STATUS_LABEL, a
           </div>
 
           <aside class="hoy-side">
+            @if (stockAlerts().length) {
+              <section class="stack">
+                <div class="sec-head"><h2>Stock</h2><a routerLink="/stock">Ver termómetro</a></div>
+                <div class="card rows">
+                  @for (p of stockAlerts(); track p.key) {
+                    <a class="trow" routerLink="/stock">
+                      <span class="pill t-{{ stockTone(p.level) }}">{{ p.level_label }}</span>
+                      <div class="grow"><span class="title">{{ p.name }}</span>@if (runsOutText(p.runs_out_on, p.level === 'out'); as when) { <small class="sub"> · {{ when }}</small> }</div>
+                      <span class="sub mono">{{ p.level === 'out' ? '0 días' : daysText(p.days_left) }}</span>
+                    </a>
+                  }
+                </div>
+              </section>
+            }
             <section class="stack">
               <h2>Seguimiento de envíos</h2>
               <div class="card stack">
@@ -258,12 +273,19 @@ export class SummaryPage implements OnInit, OnDestroy {
   protected step = step;
   protected dropiConfirm = needsDropiConfirm;
   protected dropiUrl = DROPI_ORDERS_URL;
+  protected stockTone = stockTone;
+  protected daysText = daysText;
+  protected runsOutText = runsOutText;
 
   data = signal<Summary | null>(null);
   orders = signal<Order[]>([]);
   tasks = signal<BoardTask[]>([]);
   sweep = signal<Sweep>({});
   sweeping = signal(false);
+  stock = signal<StockProduct[]>([]);
+  private stockAt = 0;
+
+  stockAlerts = computed(() => this.stock().filter((p) => p.level === 'risk' || p.level === 'critical' || p.level === 'out'));
 
   attention = computed(() => this.data()?.attention ?? []);
   approvals = computed(() => this.tasks().filter((t) => t.status === 'review'));
@@ -330,5 +352,9 @@ export class SummaryPage implements OnInit, OnDestroy {
     this.api.orders().subscribe((o) => this.orders.set(o));
     this.api.board().subscribe((b) => this.tasks.set(b.items));
     this.api.sweep().subscribe((d) => this.sweep.set(d));
+    if (Date.now() - this.stockAt >= 60_000) {
+      this.stockAt = Date.now();
+      this.api.stock().subscribe({ next: (r) => this.stock.set(r.products ?? []), error: () => this.stock.set([]) });
+    }
   }
 }

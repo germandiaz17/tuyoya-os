@@ -4,7 +4,7 @@ Este documento explica cómo correr las pruebas del backend, con qué dobles cor
 
 ## Resumen
 
-- <!-- metric:tests_collected -->804<!-- /metric --> casos recolectados en <!-- metric:test_files -->50<!-- /metric --> archivos de `backend/tests/`.
+- <!-- metric:tests_collected -->841<!-- /metric --> casos recolectados en <!-- metric:test_files -->51<!-- /metric --> archivos de `backend/tests/`.
 - <!-- metric:classifier_cases -->188<!-- /metric --> de esos casos son un solo test parametrizado (`tests/test_dropi_status.py::test_every_dropi_status_is_classified_or_informational`): uno por cada línea del fixture `backend/tests/fixtures/dropi_statuses.txt`, que son los textos de estado reales de Dropi. No son 188 escenarios distintos: es una sola comprobación repetida sobre cada texto.
 - Los tests no usan red ni secretos. La base es SQLite en memoria; en producción es Postgres.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> archivos de prueba. El frontend solo se comprueba compilando (`make build`).
@@ -91,7 +91,7 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 | `tests/test_mcp_oauth_keepalive.py` | 2 | Durabilidad de la sesión de Dropi: errores transitorios no la desconectan y el margen de renovación es de 10 minutos. |
 | `tests/test_notices.py` | 4 | Catálogo y envío manual de avisos de novedad. |
 | `tests/test_novelty.py` | 53 | Novedades de entrega: clasificar la respuesta del cliente, acción siguiente, texto de caso CAS, duplicados, API y agentes. |
-| `tests/test_openapi_docs.py` | 49 | Cada operación de la API tiene resumen y descripción, y `docs/openapi.json` coincide con la especificación generada. |
+| `tests/test_openapi_docs.py` | 51 | Cada operación de la API tiene resumen y descripción, y `docs/openapi.json` coincide con la especificación generada. |
 | `tests/test_order_actions.py` | 7 | Acciones del dueño: resumen, confirmar (también desde excepción), cancelar, reenviar confirmación, retiro en oficina. |
 | `tests/test_order_trace.py` | 2 | Historial MCP: el detalle del pedido trae cada llamada a Dropi con sus datos. |
 | `tests/test_product_variations.py` | 5 | Productos con variaciones: el SKU como variación, el total pagado, producto desconocido. |
@@ -105,6 +105,7 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 | `tests/test_shipments.py` | 9 | Seguimiento de envíos: guía de Shopify, flujo despachado, reparto, novedad, entregado, avisos de oficina. |
 | `tests/test_shopify_admin.py` | 4 | Cliente de la Admin API de Shopify: token, etiquetas, credenciales inválidas. |
 | `tests/test_shopify_webhook.py` | 7 | Webhook de Shopify: firma, ingesta, entrega duplicada, pedido de prueba (R12), actualizaciones. |
+| `tests/test_stock.py` | 35 | Termómetro de stock: caída del stock del proveedor sin reposiciones, niveles y umbrales, ventas propias y pedidos pendientes, variaciones, fecha de agotamiento, avisos una sola vez, API, trabajo del worker y lectura por el MCP (`list_products` con `get_stock`). |
 | `tests/test_sweep.py` | 11 | Barrido de envíos: estados detenidos, recordatorios de oficina, saldo, pedidos que faltan en Dropi. |
 | `tests/test_templates.py` | 20 | Plantillas de WhatsApp: cuerpos genéricos y consistentes, nombres únicos, parámetros por versión. |
 | `tests/test_validation.py` | 23 | Conjuntos con torre y apto. Reglas R1, R2 y R5: zona bloqueada con tildes, datos faltantes, formatos de calle, retiro en oficina. |

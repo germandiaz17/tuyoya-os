@@ -3,7 +3,8 @@
 Why: every secret and threshold lives in the environment, never in code.
 Sections (in field order): database and Redis, panel login, Shopify, test-order tags (R12),
 WhatsApp Cloud API and templates, agent token, quiet hours, R1/R5 zones, reminders, shipment
-sweeps, Web Push, Dropi rules R3/R4, Dropi (MCP, legacy API, product map), assistant, demo.
+sweeps, Web Push, Dropi rules R3/R4, Dropi (MCP, legacy API, product map), stock thermometer,
+assistant, demo.
 Invariants:
 - Defaults are safe: an empty secret leaves that integration off (panel locked, agent endpoint 404).
 - With DEMO_MODE=true `_demo_defaults` fills only what the .env left unset: admin password
@@ -142,6 +143,17 @@ class Settings(BaseSettings):
 
     # Product keywords (from dropi_product_map) whose Shopify SKU is a Dropi variation id.
     dropi_variable_keys: str = "polo"
+
+    # Stock thermometer: days of operation left with the supplier's stock in Dropi. A product is
+    # "watch" under `stock_watch_days`, "risk" under `stock_risk_days`, "critical" under
+    # `stock_critical_days` or below `stock_min_units` units. The own sales speed looks back
+    # `stock_window_days`; snapshots older than `stock_keep_days` are deleted.
+    stock_watch_days: int = 14
+    stock_risk_days: int = 7
+    stock_critical_days: int = 3
+    stock_min_units: int = 20
+    stock_window_days: int = 7
+    stock_keep_days: int = 60
 
     # Chat assistant (Claude) that reads customer replies and fills in missing order data.
     anthropic_api_key: str = ""

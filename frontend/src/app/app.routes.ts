@@ -16,6 +16,7 @@ export const routes: Routes = [
   { path: 'pedidos', canActivate: [authed], loadComponent: () => import('./pages/orders').then((m) => m.Orders) },
   { path: 'chats', canActivate: [authed], loadComponent: () => import('./pages/inbox').then((m) => m.Inbox) },
   { path: 'chats/:phone', canActivate: [authed], loadComponent: () => import('./pages/inbox').then((m) => m.Inbox) },
+  { path: 'stock', canActivate: [authed], loadComponent: () => import('./pages/stock').then((m) => m.StockPage) },
   { path: 'tablero', canActivate: [authed], loadComponent: () => import('./pages/board').then((m) => m.Board) },
   { path: 'integraciones', canActivate: [authed], loadComponent: () => import('./pages/integrations').then((m) => m.Integrations) },
   { path: 'demo', canActivate: [authed], loadComponent: () => import('./pages/demo').then((m) => m.DemoPage) },

@@ -5,7 +5,7 @@ Dropi through the MCP session, Dropi status changes and the sync). No status is 
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -172,6 +172,53 @@ class _SafeQueue:
             log.warning("demo seed: could not queue %s (is Redis up?)", function)
 
 
+# Seven days of supplier-stock readings, every 3 h, ending at what the simulated Dropi reports
+# (demo_dropi.DEMO_STOCK): (product id, variation id, label, stock now, units lost per day).
+STOCK_SEED: list[tuple[str, int, int | None, str, int, int]] = [
+    ("candela", 2106565, None, "CANDELA 300 ML + REGALO", 90282, 400),
+    ("bloom", 2133430, None, "LAMPARA BLOOM", 520, 40),
+    ("olla freidora", 1893918, None, "OLLA FREIDORA DE AIRE 4.5 L", 84, 30),
+    ("polo", 2293984, 5001201, "S / Negro", 300, 8),
+    ("polo", 2293984, 5001202, "M / Verde Militar", 250, 6),
+    ("polo", 2293984, 5001203, "L / Verde Militar", 40, 10),
+    ("polo", 2293984, 5001204, "L / Negro", 200, 4),
+]
+
+
+async def seed_stock(now: datetime | None = None) -> int:
+    """Seven days of stock readings so the thermometer shows variety (idempotent)."""
+    from app.models import StockSnapshot
+
+    now = now or datetime.now(UTC)
+    async with _factory()() as session:
+        if (await session.execute(select(StockSnapshot.id).limit(1))).first():
+            return 0
+        steps = 7 * 8
+        rows = 0
+        polo_total: dict[int, int] = {}
+        for key, pid, vid, label, end, per_day in STOCK_SEED:
+            for i in range(steps + 1):
+                left = steps - i  # readings still to come
+                stock = round(end + per_day * left / 8)
+                moment = now - timedelta(hours=3 * left)
+                if vid is not None:
+                    polo_total[i] = polo_total.get(i, 0) + stock
+                session.add(StockSnapshot(
+                    product_key=key, dropi_product_id=pid, variation_id=vid, label=label,
+                    stock=stock, taken_at=moment,
+                ))
+                rows += 1
+        for i, total in polo_total.items():  # the polo's own row is the sum of its sizes
+            session.add(StockSnapshot(
+                product_key="polo", dropi_product_id=2293984, variation_id=None,
+                label="POLO PIQUE PREMIUM", stock=total,
+                taken_at=now - timedelta(hours=3 * (steps - i)),
+            ))
+            rows += 1
+        await session.commit()
+        return rows
+
+
 def _factory():
     import app.db as db
 
@@ -191,6 +238,7 @@ async def _statuses() -> dict[str, str]:
 async def seed(queue: JobQueue | None = None) -> dict:
     """Create the demo orders by running the real flow. Does nothing if demo orders exist."""
     await seed_board()
+    await seed_stock()
     existing = await _statuses()
     if existing:
         return {"created": 0, "orders": existing}

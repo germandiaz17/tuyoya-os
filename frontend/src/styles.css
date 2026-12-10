@@ -50,6 +50,8 @@ small, .sub { color: var(--muted); font-size: 12px; }
 /* Tones: --tc is the signal color, --tb its soft fill. */
 .t-red { --tc: var(--red); --tb: var(--red-bg); }
 .t-amber { --tc: var(--amber); --tb: var(--amber-bg); }
+.t-orange { --tc: #C2540A; --tb: #FBE8DA; }
+[data-theme='dark'] .t-orange { --tc: #F59A5B; --tb: rgba(245, 154, 91, .14); }
 .t-blue { --tc: var(--blue); --tb: var(--blue-bg); }
 .t-green { --tc: var(--green); --tb: var(--green-bg); }
 .t-gray { --tc: var(--gray); --tb: var(--gray-bg); }

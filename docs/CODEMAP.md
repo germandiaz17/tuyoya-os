@@ -17,7 +17,7 @@ Orden de lectura sugerido, del dato al flujo completo:
 9. `backend/app/services/shipments.py`: dónde un estado de Dropi se vuelve estado del pedido.
 10. `frontend/src/app/pages/orders.ts`: cómo el panel muestra el pedido y su línea de tiempo.
 
-Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations -->45<!-- /metric --> operaciones, generado con `scripts/export_openapi.py`) y, con la demo encendida, `/docs`. Para el diseño: `docs/ARCHITECTURE.md`.
+Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations -->47<!-- /metric --> operaciones, generado con `scripts/export_openapi.py`) y, con la demo encendida, `/docs`. Para el diseño: `docs/ARCHITECTURE.md`.
 
 ## Árbol de archivos
 
@@ -28,15 +28,15 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | File | Lines | What it is |
 | --- | ---: | --- |
 | `backend/app/__init__.py` | 0 | (empty package marker) |
-| `backend/app/agent_mcp.py` | 511 | TuyOS MCP server: how the TuyoYa AI agents (Claude) work on TuyOS. |
+| `backend/app/agent_mcp.py` | 520 | TuyOS MCP server: how the TuyoYa AI agents (Claude) work on TuyOS. |
 | `backend/app/auth.py` | 54 | Panel authentication: one admin password -> short-lived signed bearer token. |
 | `backend/app/cli.py` | 486 | Operator commands. |
-| `backend/app/config.py` | 219 | Runtime settings: one `Settings` class read from environment variables and `.env`. |
+| `backend/app/config.py` | 231 | Runtime settings: one `Settings` class read from environment variables and `.env`. |
 | `backend/app/db.py` | 28 | Database engine and session factory (SQLAlchemy async). |
-| `backend/app/main.py` | 100 | TuyOS FastAPI app: wires the routers, the agents' MCP endpoint and the demo seed. |
-| `backend/app/models.py` | 299 | Core data model: orders, their event log, messages and the settings table. |
+| `backend/app/main.py` | 103 | TuyOS FastAPI app: wires the routers, the agents' MCP endpoint and the demo seed. |
+| `backend/app/models.py` | 320 | Core data model: orders, their event log, messages, the settings table, the board and stock. |
 | `backend/app/queue.py` | 52 | Job queue (arq on Redis). |
-| `backend/app/worker.py` | 1144 | Background worker (arq). |
+| `backend/app/worker.py` | 1170 | Background worker (arq). |
 
 ### `backend/app/api`
 
@@ -50,6 +50,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/api/integrations.py` | 273 | Integrations panel: what is connected, and the Dropi MCP OAuth login (connect / callback / disconnect / test). |
 | `backend/app/api/orders.py` | 480 | Orders API for the panel: list, summary, detail, data fixes, manual actions and notices. |
 | `backend/app/api/push.py` | 89 | Web Push API: VAPID public key, browser subscription and a test notification. |
+| `backend/app/api/stock.py` | 45 | Stock thermometer API: days of supplier stock left per product, and a manual refresh. |
 | `backend/app/api/sweeps.py` | 39 | Shipment sweep API: last result and a manual run. |
 | `backend/app/api/system.py` | 37 | System checks for the panel (Shopify connection). |
 | `backend/app/api/webhooks_dropi.py` | 45 | Dropi status-change webhook. |
@@ -66,15 +67,15 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/services/board.py` | 202 | Shared work board (TuyoYa AI): tasks, comments and products. |
 | `backend/app/services/conversations.py` | 255 | Customer conversations: order summary helpers and handling of inbound replies. |
 | `backend/app/services/demo.py` | 425 | Demo mode orchestration: fictitious store orders, a simulated customer and a simulated Dropi, all driven through the... |
-| `backend/app/services/demo_dropi.py` | 889 | Demo mode: a Dropi simulator that sits under the MCP session layer. |
+| `backend/app/services/demo_dropi.py` | 908 | Demo mode: a Dropi simulator that sits under the MCP session layer. |
 | `backend/app/services/demo_scenarios.py` | 350 | Demo mode: scenarios for the newer features. |
-| `backend/app/services/demo_seed.py` | 256 | Demo mode seed: ten orders in ten different states, reached by running the REAL flow (upsert_from_shopify, review, ri... |
+| `backend/app/services/demo_seed.py` | 304 | Demo mode seed: ten orders in ten different states, reached by running the REAL flow (upsert_from_shopify, review, ri... |
 | `backend/app/services/demo_whatsapp.py` | 65 | Demo mode: WhatsApp without Meta. |
 | `backend/app/services/dispatch.py` | 40 | Build the Dropi order request for a confirmed order. |
-| `backend/app/services/dropi.py` | 225 | Dropi access for the rest of TuyOS: the `DropiClient` contract and client selection. |
+| `backend/app/services/dropi.py` | 248 | Dropi access for the rest of TuyOS: the `DropiClient` contract and client selection. |
 | `backend/app/services/dropi_errors.py` | 72 | Typed Dropi errors, shared by every Dropi client (MCP and legacy HTTP). |
-| `backend/app/services/dropi_http.py` | 271 | Legacy Dropi Integrations API client (sandbox, https://test-api.dropi.co/integrations). |
-| `backend/app/services/dropi_mcp.py` | 978 | Dropi's official MCP server (https://mcp.dropi.co/mcp): the client TuyOS uses in production. |
+| `backend/app/services/dropi_http.py` | 274 | Legacy Dropi Integrations API client (sandbox, https://test-api.dropi.co/integrations). |
+| `backend/app/services/dropi_mcp.py` | 1051 | Dropi's official MCP server (https://mcp.dropi.co/mcp): the client TuyOS uses in production. |
 | `backend/app/services/dropi_status.py` | 121 | One classifier for Dropi's status texts (Dropi has ~200 of them). |
 | `backend/app/services/health.py` | 242 | Integration health: one cheap check per integration, and an arq cron that alerts on failures. |
 | `backend/app/services/mcp_oauth.py` | 553 | OAuth 2.1 (PKCE S256) client for a remote MCP server: discovery, dynamic client registration, authorization-code exch... |
@@ -89,6 +90,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/services/shipments.py` | 199 | Shipment tracking: the single place where a Dropi status becomes an order state. |
 | `backend/app/services/shopify.py` | 84 | Shopify webhook helpers: signature check and payload parsing. |
 | `backend/app/services/shopify_admin.py` | 88 | Shopify Admin API client (GraphQL). |
+| `backend/app/services/stock.py` | 379 | Stock thermometer: how many days of operation the supplier's Dropi stock still covers. |
 | `backend/app/services/sweep.py` | 380 | Shipment sync and sweep. |
 | `backend/app/services/templates.py` | 237 | WhatsApp message templates: one catalog that serves every product. |
 | `backend/app/services/traffic.py` | 76 | Traffic light of an order: green, yellow or red. |
@@ -99,11 +101,11 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 
 | File | Lines | What it is |
 | --- | ---: | --- |
-| `frontend/src/app/api.ts` | 220 | HTTP layer of the panel: one typed method per backend route, the bearer-token interceptor and the TypeScript shapes o... |
+| `frontend/src/app/api.ts` | 235 | HTTP layer of the panel: one typed method per backend route, the bearer-token interceptor and the TypeScript shapes o... |
 | `frontend/src/app/app.config.ts` | 15 | Angular application config: router, HTTP client and the auth interceptor from api.ts. |
-| `frontend/src/app/app.routes.ts` | 24 | Routes of the panel. |
-| `frontend/src/app/app.ts` | 126 | App shell: side nav on desktop, tab bar on phones, router outlet and two banners. |
-| `frontend/src/app/icon.ts` | 47 | Inline SVG icon set (`<app-icon name="...">`); no icon font or external requests. |
+| `frontend/src/app/app.routes.ts` | 25 | Routes of the panel. |
+| `frontend/src/app/app.ts` | 127 | App shell: side nav on desktop, tab bar on phones, router outlet and two banners. |
+| `frontend/src/app/icon.ts` | 48 | Inline SVG icon set (`<app-icon name="...">`); no icon font or external requests. |
 | `frontend/src/app/logo.ts` | 19 | TuyOS logo as an inline SVG component. |
 | `frontend/src/app/notifications.ts` | 51 | Web Push in the browser: registers /sw.js, asks permission, subscribes with the backend's VAPID key (GET /api/push/ke... |
 | `frontend/src/app/onboarding.ts` | 98 | "Primeros pasos" checklist on the Hoy page: one row per integration (Dropi, WhatsApp, Shopify, Claude) from GET /api/... |
@@ -111,7 +113,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `frontend/src/app/theme.ts` | 39 | Light/dark theme service. |
 | `frontend/src/app/tool-trace.ts` | 124 | Timeline of the Dropi MCP / TuyOS tool calls of an order: renders its `tool_call` events and, with `full`, also the `... |
 | `frontend/src/app/traffic.ts` | 94 | Profitability traffic light ("semáforo"): shared indicator and filter used by every order list. |
-| `frontend/src/app/ui.ts` | 195 | Presentation helpers shared by the pages: status labels and tones, groups for the Hoy page, money/phone/date formatti... |
+| `frontend/src/app/ui.ts` | 206 | Presentation helpers shared by the pages: status labels and tones, groups for the Hoy page, money/phone/date formatti... |
 
 ### `frontend/src/app/pages`
 
@@ -123,7 +125,8 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `frontend/src/app/pages/integrations.ts` | 246 | Integrations page: status of Dropi, WhatsApp, Shopify and Claude from /api/integrations. |
 | `frontend/src/app/pages/login.ts` | 44 | Login page: posts the admin password to /api/auth/login and stores the bearer token. |
 | `frontend/src/app/pages/orders.ts` | 634 | Orders page ("Pedidos"): filterable list, order detail with its event timeline and the owner's actions (confirm, canc... |
-| `frontend/src/app/pages/summary.ts` | 334 | "Hoy" page: order counts by group, the attention queue (what needs a human decision) and the result of the last shipm... |
+| `frontend/src/app/pages/stock.ts` | 194 | Stock page ("termómetro"): per product, how many days of operation are left with the supplier's stock in Dropi, a lev... |
+| `frontend/src/app/pages/summary.ts` | 359 | "Hoy" page: order counts by group, the attention queue (what needs a human decision) and the result of the last shipm... |
 
 ### `frontend/public`
 

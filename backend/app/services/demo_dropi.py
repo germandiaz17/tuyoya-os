@@ -71,6 +71,10 @@ DEMO_COST: dict[int, int] = {
     2106565: 13500, 2133430: 38000, 1893918: 62000, 2293984: 28000,
 }
 
+# Supplier stock the simulated catalog reports (the demo seed's last snapshots end here).
+DEMO_STOCK: dict[int, int] = {2106565: 90282, 2133430: 520, 1893918: 84}
+DEMO_VARIATION_STOCK: dict[int, int] = {5001201: 300, 5001202: 250, 5001203: 40, 5001204: 200}
+
 # (id, name)
 DEPARTMENTS: list[tuple[int, str]] = [
     (1, "ANTIOQUIA"),
@@ -833,10 +837,25 @@ class DemoMcpSession:
         return _Sim(text, f"{len(rows)} transportadoras")
 
     async def _tool_list_products(self, args: dict[str, Any]) -> _Sim:
-        rows = [[pid, name, DEMO_COST.get(pid, price // 5), 100]
-                for pid, (name, price) in CATALOG.items()]
-        text = f"{_table('items', ['id', 'name', 'sale_price', 'stock'], rows)}\ncount: {len(rows)}"
-        return _Sim(text, f"{len(rows)} productos en el catálogo")
+        lines = [f"items[{len(CATALOG)}]:"]
+        for pid, (name, price) in CATALOG.items():
+            variations = VARIATIONS.get(pid, {})
+            stock = 0 if variations else DEMO_STOCK.get(pid, 100)
+            lines += [
+                f"  - id: {pid}",
+                f"    name: {_cell(name)}",
+                f"    sale_price: {DEMO_COST.get(pid, price // 5)}",
+                f"    stock: {stock}",
+                f"    variations[{len(variations)}]:",
+            ]
+            for vid, label in variations.items():
+                units = DEMO_VARIATION_STOCK.get(vid, 0)
+                lines += [f"      - id: {vid}", f"        stock: {units}"]
+                values = [v.strip() for v in label.split("/")]
+                lines.append(f"        attributes[{len(values)}]{{name,value}}:")
+                lines += [f"          ATRIBUTO,{_cell(v)}" for v in values]
+        lines.append(f"count: {len(CATALOG)}")
+        return _Sim("\n".join(lines), f"{len(CATALOG)} productos en el catálogo")
 
     async def _tool_list_categories(self, args: dict[str, Any]) -> _Sim:
         rows = [[i, n] for i, n in CATEGORIES]

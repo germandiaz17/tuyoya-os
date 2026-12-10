@@ -12,7 +12,7 @@ Invariants:
 Tests: tests/test_dropi_mcp.py, tests/test_demo_dropi.py, tests/test_dropi_http.py
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from app.services.dropi_errors import (  # noqa: F401  (re-exports)
@@ -78,6 +78,21 @@ class Fingerprint:
 
 
 @dataclass(slots=True)
+class ProductStock:
+    """The supplier's stock of one Dropi product.
+
+    `stock` is the product total: for a product with variations, the sum of their stocks
+    (Dropi's own product row says 0 for those). `variations` maps variation id to
+    (stock, label), where the label is the attribute values joined with " / ".
+    """
+
+    id: int
+    name: str
+    stock: int
+    variations: dict[int, tuple[int, str]] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class DropiOrderRequest:
     name: str
     surname: str
@@ -126,6 +141,11 @@ class DropiClient(Protocol):
         word; ids Dropi does not list are left out. Raises DropiError on failure."""
         ...
 
+    async def product_stock(self, wanted: dict[int, str]) -> dict[int, ProductStock]:
+        """The supplier's stock of each Dropi product (and its variations). `wanted` maps product
+        id to a search word; ids Dropi does not list are left out. Raises DropiError on failure."""
+        ...
+
     async def create_order(self, request: DropiOrderRequest) -> DropiCreated:
         """Create the order in Dropi. Callers must look with `find_orders` first."""
         ...
@@ -155,6 +175,9 @@ class NullDropi:
         return None
 
     async def product_costs(self, wanted: dict[int, str]) -> dict[int, float]:
+        return {}
+
+    async def product_stock(self, wanted: dict[int, str]) -> dict[int, ProductStock]:
         return {}
 
     async def create_order(self, request: DropiOrderRequest) -> DropiCreated:

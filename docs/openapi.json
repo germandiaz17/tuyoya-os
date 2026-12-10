@@ -4094,6 +4094,118 @@
         ]
       }
     },
+    "/api/stock": {
+      "get": {
+        "description": "Per product: supplier stock in Dropi, sales speed, days left, level and suggested action,\nworst first. Empty `taken_at` means no reading yet.",
+        "operationId": "get_stock_api_stock_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Stock Api Stock Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing, invalid or expired panel token"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get the stock thermometer",
+        "tags": [
+          "stock"
+        ]
+      }
+    },
+    "/api/stock/refresh": {
+      "post": {
+        "description": "Enqueue the stock_snapshot job (one per minute at most) and answer without waiting.",
+        "operationId": "refresh_stock_api_stock_refresh_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Refresh Stock Api Stock Refresh Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing, invalid or expired panel token"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Queue a stock reading",
+        "tags": [
+          "stock"
+        ]
+      }
+    },
     "/api/sweeps/last": {
       "get": {
         "description": "Result of the latest shipment sweep; an empty object if none has run.",
@@ -4560,6 +4672,10 @@
     {
       "description": "Shipment sweep: last result and manual run.",
       "name": "sweeps"
+    },
+    {
+      "description": "Stock thermometer: days of supplier stock left.",
+      "name": "stock"
     },
     {
       "description": "Connection checks for external services.",

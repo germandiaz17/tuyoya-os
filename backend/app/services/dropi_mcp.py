@@ -76,6 +76,7 @@ class McpUnauthorized(RuntimeError):
 # --- TOON parser ---------------------------------------------------------------------------
 
 _NUMBER = re.compile(r"^-?(0|[1-9]\d*)(\.\d+)?$")
+_FIELD = re.compile(r'^(?:"[^"]*"|[^\s:"\[][^:]*?)(?:\[\d+\](?:\{[^}]*\})?)?:(?:\s|$)')
 _TABLE = re.compile(r"^(?P<key>.+?)\[(?P<n>\d+)\](?:\{(?P<cols>[^}]*)\})?:\s*(?P<rest>.*)$")
 
 
@@ -171,11 +172,20 @@ def _parse_block(lines: list[str], i: int, indent: int) -> tuple[dict[str, Any],
                 result[key] = rows
             elif rest:  # inline primitive array: tags[2]: a,b
                 result[key] = [_scalar(c) for c in _split_row(rest)]
-            else:  # list of primitives, one per "- " line
+            else:  # list of primitives or of objects, one per "- " line
                 items = []
                 while i < len(lines) and _indent(lines[i]) > indent and len(items) < n:
-                    items.append(_scalar(lines[i].strip().removeprefix("- ")))
+                    hyphen = _indent(lines[i])
+                    body = lines[i].strip().removeprefix("- ")
                     i += 1
+                    if _FIELD.match(body):  # "- key: value": an object, more fields below
+                        sub = [" " * (hyphen + 2) + body]
+                        while i < len(lines) and _indent(lines[i]) > hyphen:
+                            sub.append(lines[i])
+                            i += 1
+                        items.append(_parse_block(sub, 0, hyphen + 2)[0])
+                    else:
+                        items.append(_scalar(body))
                 result[key] = items
             continue
         # key: value, or key: followed by an indented block
@@ -539,6 +549,36 @@ def _error_detail(result: McpToolResult) -> str:
     return safe_error(text or extra or "sin respuesta", 500)
 
 
+STOCK_PAGES = 3
+STOCK_PAGE_SIZE = 100
+
+
+def _units(value: Any) -> int:
+    number = _num(value)
+    return max(int(number), 0) if number is not None else 0
+
+
+def _product_stock(pid: int, row: dict[str, Any]):
+    """One list_products row -> ProductStock (a variation label is its attribute values)."""
+    from app.services.dropi import ProductStock
+
+    variations: dict[int, tuple[int, str]] = {}
+    for var in _rows(row, "variations"):
+        try:
+            vid = int(var["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        values = [
+            str(a.get("value")).strip()
+            for a in _rows(var, "attributes")
+            if a.get("value") not in (None, "")
+        ]
+        variations[vid] = (_units(var.get("stock")), " / ".join(values))
+    total = sum(u for u, _ in variations.values()) if variations else _units(row.get("stock"))
+    name = str(row.get("name") or "")
+    return ProductStock(id=pid, name=name, stock=total, variations=variations)
+
+
 class McpDropi:
     """`DropiClient` backed by Dropi's MCP tools (the connected Dropi account)."""
 
@@ -761,6 +801,39 @@ class McpDropi:
                     costs[pid] = price
                     _COST_CACHE[pid] = (price, now)
         return costs
+
+    async def product_stock(self, wanted: dict[int, str]):
+        """The supplier's stock per product and variation (`list_products` with get_stock).
+
+        One search per distinct word, up to 3 pages of 100 (`start_data` is the row offset), and
+        it stops early once every wanted id of that word was seen. A VARIABLE product's own
+        `stock` is 0, so its total is the sum of its variations. Ids Dropi never lists are
+        absent. Raises: DropiRejected when list_products answers with an error.
+        """
+        from app.services.dropi import ProductStock
+
+        found: dict[int, ProductStock] = {}
+        for word in sorted({w for w in wanted.values() if w}):
+            ids = {i for i, w in wanted.items() if w == word}
+            for page in range(STOCK_PAGES):
+                args = {"search": word, "page_size": STOCK_PAGE_SIZE, "get_stock": True}
+                if page:
+                    args["start_data"] = page * STOCK_PAGE_SIZE
+                result = await self._call("list_products", args)
+                if result.is_error:
+                    detail = _error_detail(result)
+                    raise DropiRejected(f"list_products: {detail[:120]}", detail=detail)
+                rows = _rows(result.data, "items")
+                for row in rows:
+                    try:
+                        pid = int(row["id"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if pid in ids:
+                        found[pid] = _product_stock(pid, row)
+                if len(rows) < STOCK_PAGE_SIZE or ids <= set(found):
+                    break
+        return found
 
     # --- risk -----------------------------------------------------------------------------
 

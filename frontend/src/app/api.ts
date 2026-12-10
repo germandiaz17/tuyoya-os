@@ -61,6 +61,19 @@ export interface BoardTask {
 }
 export interface BoardList { counts: Record<string, number>; items: BoardTask[]; }
 
+export type StockLevel = 'ok' | 'watch' | 'risk' | 'critical' | 'out' | 'unknown';
+export interface StockVariation { id: number; label: string; stock: number; per_day: number | null; days_left: number | null; runs_out_on: string | null; level: StockLevel; }
+export interface StockProduct {
+  key: string; name: string; dropi_product_id: number; stock: number | null; pending_units: number;
+  market_per_day: number | null; own_per_day: number | null; per_day: number | null; days_left: number | null; runs_out_on: string | null;
+  level: StockLevel; level_label: string; action: string; last_restock_at: string | null;
+  history: { t: string; stock: number }[]; variations?: StockVariation[];
+}
+export interface StockReport {
+  taken_at: string | null; products: StockProduct[];
+  thresholds: { watch_days: number; risk_days: number; critical_days: number; min_units: number };
+}
+
 export interface Integration {
   key: 'dropi' | 'whatsapp' | 'shopify' | 'claude' | string; name: string; kind: 'mcp' | 'api'; connected: boolean;
   detail: string | null; mode: 'oauth' | 'token' | 'demo' | null; simulated?: boolean; url: string | null; expires_at: string | null;
@@ -170,6 +183,8 @@ export class Api {
   pushTest() { return this.http.post<{ delivered: number }>('/api/push/test', {}); }
   sweep() { return this.http.get<Sweep>('/api/sweeps/last'); }
   runSweep() { return this.http.post('/api/sweeps/run', {}); }
+  stock() { return this.http.get<StockReport>('/api/stock'); }
+  refreshStock() { return this.http.post<{ queued: boolean }>('/api/stock/refresh', {}); }
   summary() { return this.http.get<Summary>('/api/orders/summary'); }
   action(id: number, action: OrderAction, note = '') {
     return this.http.post<OrderDetail>(`/api/orders/${id}/actions`, { action, note });

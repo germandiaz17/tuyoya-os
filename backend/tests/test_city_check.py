@@ -93,3 +93,34 @@ def test_city_candidates_clean_what_customers_type():
     assert _city_candidates("Medellín, Antioquia", "Antioquia")[-1] == "Medellin"
     assert _city_candidates("Santa Marta", "Magdalena") == ["Santa Marta"]  # never "Santa"
     assert _city_candidates("CIRCASIA", "Quindío") == ["CIRCASIA"]
+
+
+async def test_create_order_sends_dropis_city_for_a_typed_city(monkeypatch):
+    """"Cali Valle" must reach Dropi as CALI, not as the raw text (create_order resolves too)."""
+    from app.services import dropi_mcp
+    from app.services.dropi import DropiOrderRequest
+    calls = []
+
+    async def fake_resolve(self, city, department, result=None):
+        calls.append(city)
+        return {"name": "CALI", "department_id": 12} if city == "Cali" else None
+
+    async def fake_dept(self, department_id):
+        return "VALLE"
+
+    async def fake_call(self, name, args):
+        calls.append(args)
+        return dropi_mcp.McpToolResult(tool=name, text="", data={"order_id": 1})
+
+    monkeypatch.setattr(dropi_mcp.McpDropi, "_resolve_city", fake_resolve)
+    monkeypatch.setattr(dropi_mcp.McpDropi, "_department_name", fake_dept)
+    monkeypatch.setattr(dropi_mcp.McpDropi, "_call", fake_call)
+    api = dropi_mcp.McpDropi(session=object())
+    request = DropiOrderRequest(name="Ana", surname="Pérez", phone="3001112233",
+                                address="Calle 1", department="Valle del Cauca", city="Cali Valle",
+                                products=[{"id": 1, "price": 1000, "quantity": 1}],
+                                shop_order_id="1", shop_order_number="#1")
+    await api.create_order(request)
+    sent = calls[-1]
+    assert calls[:2] == ["Cali Valle", "Cali"]
+    assert (sent["city"], sent["state"]) == ("CALI", "VALLE")

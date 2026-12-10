@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import get_settings
 from app.models import Order, Setting
 from app.queue import JobQueue, get_queue
+from app.services.board import OWNER, add_comment, create_task, update_task
 from app.services.demo import (
     DEMO_SHOPIFY_BASE,
     DemoCustomer,
@@ -76,6 +77,86 @@ SEED: list[SeedOrder] = [
 ]
 
 
+@dataclass(frozen=True, slots=True)
+class SeedTask:
+    title: str
+    description: str
+    department: str
+    assignee: str
+    status: str
+    gate: int = 0
+    product: str = ""
+    deliverable: str = ""
+    comment: str = ""
+
+
+BOARD: list[SeedTask] = [
+    SeedTask(
+        "Cotizar un segundo proveedor de polos piqué",
+        "Comparar costo por unidad, tallas y tiempo de despacho con el proveedor actual.",
+        "Producto", "Cazador de productos", "todo", gate=1, product="Polo Piqué Premium",
+    ),
+    SeedTask(
+        "Guiones de 3 anuncios para la candela aromática",
+        "Tres ganchos distintos (regalo, ambiente, oferta) para video vertical de 20 s.",
+        "Creativos", "Estratega y copy", "doing", gate=2, product="Candela aromática",
+        comment="Ya tengo los dos primeros guiones; falta el de oferta.",
+    ),
+    SeedTask(
+        "Resolver las novedades de dirección de la semana",
+        "Llamar o escribir a los clientes con novedad «Dirección no encontrada» y reofrecer.",
+        "Operación", "Agente de excepciones", "doing",
+        comment="Dos clientes ya respondieron; falta uno sin contestar.",
+    ),
+    SeedTask(
+        "Campaña de prueba Meta: Lámpara Bloom a $20.000 diarios",
+        "Una campaña sin CBO, un conjunto y tres anuncios. Espera tu aprobación del presupuesto.",
+        "Medios", "Media buyer", "review", gate=3, product="Lámpara Bloom",
+        deliverable="vault/campanas/bloom-prueba-1.md",
+        comment="Lista para aprobar: estructura y presupuesto en el entregable.",
+    ),
+    SeedTask(
+        "Página de producto de la olla freidora con prueba social",
+        "Reseñas, preguntas frecuentes y bloque de contraentrega.",
+        "Tienda", "Constructor de tienda y CRO", "done", product="Olla freidora de aire",
+        deliverable="vault/tienda/olla-freidora.md",
+        comment="Publicada; la conversión subió frente a la versión anterior.",
+    ),
+    SeedTask(
+        "Reporte diario de utilidad y caja",
+        "Pedidos entregados, devoluciones, fletes y utilidad del día.",
+        "Finanzas", "Controller", "done",
+        deliverable="vault/reportes/utilidad-diaria.md",
+    ),
+]
+
+
+async def seed_board() -> int:
+    """Put the demo tasks on the Tablero (idempotent: a `demo_board` setting remembers them).
+    Uses the board service, the same one the panel and the agents use."""
+    async with _factory()() as session:
+        if await session.get(Setting, "demo_board") is not None:
+            return 0
+        ids: list[int] = []
+        for spec in BOARD:
+            task = await create_task(
+                session, spec.assignee, spec.title, spec.description, spec.department,
+                spec.assignee, spec.gate, spec.product,
+            )
+            ids.append(task.id)
+            if spec.deliverable:
+                task.deliverable = spec.deliverable
+            if spec.status != "todo":
+                # Gated tasks are closed by the owner; agents leave them in review.
+                author = OWNER if spec.status == "done" else spec.assignee
+                await update_task(session, task, author, status=spec.status)
+            await add_comment(session, task, spec.assignee, spec.comment)
+        products = sorted({s.product for s in BOARD if s.product})
+        session.add(Setting(key="demo_board", value={"tasks": ids, "products": products}))
+        await session.commit()
+        return len(ids)
+
+
 class _SafeQueue:
     """The seed must not die because Redis is not up yet: deferred jobs are best effort."""
 
@@ -109,6 +190,7 @@ async def _statuses() -> dict[str, str]:
 
 async def seed(queue: JobQueue | None = None) -> dict:
     """Create the demo orders by running the real flow. Does nothing if demo orders exist."""
+    await seed_board()
     existing = await _statuses()
     if existing:
         return {"created": 0, "orders": existing}

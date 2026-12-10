@@ -2,14 +2,16 @@
  * Demo panel (route /demo, only linked in DEMO_MODE): the guided 8-step script of the order
  * lifecycle, each step calling /api/demo/* and showing the events, WhatsApp messages and Dropi MCP
  * calls it produced. State is re-read every 4 s while the tab is visible and idle. The current
- * step and order survive reloads through localStorage. Nothing here reaches Meta or the real Dropi.
+ * step and order survive reloads through localStorage. Below, the "Funciones nuevas" group: one button per
+ * newer feature (POST /api/demo/scenarios), independent of the script. Nothing here reaches Meta or the real Dropi.
  */
 
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Observable } from 'rxjs';
-import { Api, DemoCall, DemoScenario, DemoState, DemoStep, OrderEvent, Thread } from '../api';
+import { RouterLink } from '@angular/router';
+import { Api, DemoCall, DemoFeature, DemoScenario, DemoState, DemoStep, OrderEvent, Thread } from '../api';
 import { Icon } from '../icon';
 import { Theme } from '../theme';
 import { ToolTrace } from '../tool-trace';
@@ -40,9 +42,36 @@ const SCENARIOS: { key: DemoScenario; label: string }[] = [
 ];
 const QUICK = ['Sí, confirmo', 'Cancelar', '¿Cuándo llega?'];
 
+/** A scenario of the "Funciones nuevas" group: what it shows and where to look afterwards. */
+interface Feature { key: DemoFeature; title: string; shows: string; look: string; cta: string; link: string; order?: boolean; }
+const FEATURES: Feature[] = [
+  { key: 'dropi_rechaza', title: 'Dropi rechaza el pedido', cta: 'Simular rechazo', link: '/pedidos', order: true,
+    shows: 'Dropi responde «core rejected the request»: TuyOS reintenta solo (a los 2 y a los 10 min; la demo adelanta la espera) y al tercer rechazo deja el pedido en excepción con el detalle completo.',
+    look: 'Pedidos → el pedido → Historial MCP; luego pulsa «Reintentar en Dropi» y envía los confirmados a Dropi (abajo): esta vez Dropi lo acepta.' },
+  { key: 'ciudad', title: 'Ciudad que Dropi no reconoce', cta: 'Crear los dos pedidos', link: '/pedidos', order: true,
+    shows: 'Un pedido con «Cali Valle» se limpia y Dropi lo reconoce como CALI (no se bloquea). Otro con un municipio que Dropi no tiene queda en «faltan datos» y TuyOS le pide la ciudad al cliente.',
+    look: 'Pedidos → el pedido que faltan datos → Historial; la tabla de Dropi (abajo) muestra CALI; Chats → mensaje al cliente.' },
+  { key: 'talla_color', title: 'Talla y color', cta: 'Crear pedido de polo', link: '/pedidos', order: true,
+    shows: 'Un polo con variante «M / Verde Militar»: el mensaje de confirmación la muestra y create_order viaja a Dropi con el variation_id de esa talla y color.',
+    look: 'Chats → mensaje de confirmación; Pedidos → Historial MCP → create_order (products.variation_id).' },
+  { key: 'palabras_naturales', title: 'Confirmación con palabras naturales', cta: 'Responder «Así es mi pedido tal cual»', link: '/chats', order: true,
+    shows: 'El cliente no toca el botón: escribe «Así es mi pedido tal cual» y TuyOS lo entiende como un sí, sin asistente de IA.',
+    look: 'Chats → la conversación; Pedidos → el pedido pasa a Confirmado.' },
+  { key: 'novedad_sin_respuesta', title: 'Novedad sin respuesta', cta: 'Simular 25 h y 49 h sin respuesta', link: '/pedidos', order: true,
+    shows: 'Dos pedidos con novedad cuyo aviso nadie contestó: a las 24 h TuyOS reenvía la plantilla; a las 48 h deja la alerta para que llames al cliente (la demo envejece el aviso y corre el seguimiento real).',
+    look: 'Pedidos → el pedido (Historial: «reenvió el aviso» y «alerta al dueño»); Chats → plantilla reenviada.' },
+  { key: 'mensaje_sin_respuesta', title: 'Mensaje sin respuesta', cta: 'Crear mensaje sin responder', link: '/chats',
+    shows: 'Un cliente escribió y el asistente no contestó. En la conversación aparece «Volver a responder».',
+    look: 'Chats → la conversación con mensaje sin leer → botón «Volver a responder».' },
+  { key: 'integracion_caida', title: 'Integración caída', cta: 'Quitar el crédito de Anthropic', link: '/integraciones',
+    shows: 'El asistente falla por falta de crédito: la tarjeta de Anthropic se pone en rojo («Sin crédito en la API de Anthropic») y sale el aviso rojo arriba.',
+    look: 'Integraciones (tarjeta roja) y el banner de arriba. Pulsa «Restablecer» para volver a verde.' },
+];
+
+
 @Component({
   selector: 'app-demo',
-  imports: [FormsModule, NgTemplateOutlet, Icon, ToolTrace, TrafficDot],
+  imports: [FormsModule, NgTemplateOutlet, RouterLink, Icon, ToolTrace, TrafficDot],
   styles: [`
     :host { display: block; }
     .lead { max-width: 680px; color: var(--muted); font-size: 13.5px; }
@@ -74,6 +103,11 @@ const QUICK = ['Sí, confirmo', 'Cancelar', '¿Cuándo llega?'];
     .tbl { min-width: 760px; }
     .tbl tbody tr { cursor: default; }
     .foot { display: flex; gap: 8px; flex-wrap: wrap; }
+    .feats { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+    .feat { display: flex; flex-direction: column; gap: 8px; }
+    .feat h3 { font-size: 14px; }
+    .feat .look { font-size: 12.5px; }
+    .feat .out { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
     .flash { position: sticky; top: 44px; z-index: 15; }
     @media (max-width: 639px) { .row button, .foot button { flex: 1 1 100%; min-height: 40px; } .sel { width: 100%; } .compose { flex-wrap: wrap; } .compose button { flex: 1 1 100%; } }
   `],
@@ -214,6 +248,42 @@ const QUICK = ['Sí, confirmo', 'Cancelar', '¿Cuándo llega?'];
           <span class="section-label">Llamadas al MCP de Dropi</span>
           <ng-container [ngTemplateOutlet]="callList" [ngTemplateOutletContext]="{ $implicit: (state()?.calls ?? []).slice().reverse() }" />
         </section>
+
+        <section class="zone wide" aria-label="Funciones nuevas">
+          <div class="sec-head"><h2>4 · Funciones nuevas</h2></div>
+          <p class="sub">Cada botón prepara el mundo exterior (un rechazo de Dropi, un cliente que escribe, un aviso viejo) y corre el código real de TuyOS. No dependen del guion de 8 pasos.</p>
+          <ul class="feats">
+            @for (f of features; track f.key) {
+              <li class="card feat" [attr.data-feature]="f.key">
+                <h3>{{ f.title }}</h3>
+                <span class="sub">{{ f.shows }}</span>
+                <span class="look"><b>Dónde mirar:</b> {{ f.look }}</span>
+                <div class="row">
+                  <button class="primary" [disabled]="busy() !== ''" (click)="feature(f.key)">
+                    @if (busy() === 'feat:' + f.key) { <span class="spin"></span> } @else { <app-icon name="play" [size]="14" /> }
+                    {{ f.cta }}
+                  </button>
+                  @if (f.key === 'integracion_caida') {
+                    <button [disabled]="busy() !== ''" (click)="feature('integracion_restablecida')"><app-icon name="refresh" [size]="14" />Restablecer</button>
+                  }
+                </div>
+                @if (featureResults()[f.key]; as r) {
+                  <div class="out">
+                    <div class="row">
+                      @if (r.order; as o) {
+                        <span class="pill t-{{ tone(o.status) }}">{{ statusLabel(o.status) }}</span>
+                        <span class="sub mono">{{ o.shopify_name }}</span>
+                      }
+                      <a class="btn sm" [routerLink]="f.link" [queryParams]="f.order && r.order ? { id: r.order.id } : null">Abrir</a>
+                    </div>
+                    <span class="sub">{{ r.message }}</span>
+                  </div>
+                }
+              </li>
+            }
+          </ul>
+          <span class="sub xs">El Tablero ya trae tareas de ejemplo en todas las columnas (por hacer, en curso, por aprobar y hecho).</span>
+        </section>
       </div>
     </main>
 
@@ -243,6 +313,7 @@ export class DemoPage implements OnInit, OnDestroy {
   protected script = SCRIPT;
   protected scenarios = SCENARIOS;
   protected quick = QUICK;
+  protected features = FEATURES;
   protected tone = tone;
   protected statusLabel = statusLabel;
   protected money = money;
@@ -259,7 +330,8 @@ export class DemoPage implements OnInit, OnDestroy {
   orderId = signal<number | null>(this.readNum(ORDER_KEY));
   doneCount = signal(this.readNum(STEP_KEY) ?? 0);
   results = signal<Record<number, DemoStep>>({});
-  busy = signal<'' | 'step' | 'act'>('');
+  busy = signal<string>('');
+  featureResults = signal<Partial<Record<DemoFeature, DemoStep>>>({});
   flash = signal<{ text: string; err: boolean } | null>(null);
   private timer?: ReturnType<typeof setInterval>;
   private flashTimer?: ReturnType<typeof setTimeout>;
@@ -313,7 +385,7 @@ export class DemoPage implements OnInit, OnDestroy {
   pickPhone(p: string) { this.phone.set(p); this.thread.set(null); this.loadThread(); }
 
   /** Runs one request, shows its toast and refreshes the panels. */
-  private exec(call: Observable<DemoStep>, kind: 'step' | 'act', onOk?: (r: DemoStep) => void) {
+  private exec(call: Observable<DemoStep>, kind: string, onOk?: (r: DemoStep) => void) {
     this.busy.set(kind);
     call.subscribe({
       next: (r) => {
@@ -350,6 +422,15 @@ export class DemoPage implements OnInit, OnDestroy {
       this.results.update((m) => ({ ...m, [i]: r }));
       this.doneCount.set(i + 1);
       this.save(STEP_KEY, i + 1);
+    });
+  }
+
+  /** Runs one "Funciones nuevas" scenario and keeps its result under its card. */
+  feature(key: DemoFeature) {
+    const card = key === 'integracion_restablecida' ? 'integracion_caida' : key;
+    this.exec(this.api.demoScenario(key), 'feat:' + key, (r) => {
+      this.featureResults.update((m) => ({ ...m, [card]: r }));
+      this.api.loadAlerts(); // the red banner of the "integración caída" scenario
     });
   }
 

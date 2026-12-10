@@ -122,7 +122,8 @@ async def _whatsapp(session: AsyncSession, settings: Settings, now: datetime) ->
 
 
 async def _anthropic(session: AsyncSession, settings: Settings, now: datetime) -> dict[str, Any]:
-    if not settings.anthropic_api_key:
+    no_key = not settings.anthropic_api_key
+    if no_key and not settings.demo_mode:
         return _item(
             "anthropic", "Anthropic", "warn",
             "Sin clave: el asistente no responde (solo reglas básicas)", now,
@@ -141,6 +142,11 @@ async def _anthropic(session: AsyncSession, settings: Settings, now: datetime) -
     if events is not None and events.type == "assistant_failed":
         status, detail = explain_assistant_error(str((events.data or {}).get("error", "")))
         return _item("anthropic", "Anthropic", status, detail, now)
+    if no_key:  # demo mode only: the failure above is the panel's simulated one
+        return _item(
+            "anthropic", "Anthropic", "warn",
+            "Sin clave: el asistente no responde (solo reglas básicas)", now,
+        )
     return _item("anthropic", "Anthropic", "ok", "El asistente responde", now)
 
 
@@ -173,6 +179,8 @@ def _backup(settings: Settings, now: datetime) -> dict[str, Any]:
         if not isinstance(data, dict):
             raise ValueError("not an object")
     except FileNotFoundError:
+        if settings.demo_mode:  # no backup service in a quick demo: not a failure
+            return _item("backup", name, "ok", "Simulado (modo demo)", now)
         return _item("backup", name, "warn", "Sin respaldos todavía", now)
     except (OSError, ValueError):
         return _item("backup", name, "warn", "No se puede leer last_backup.json", now)

@@ -51,11 +51,25 @@ CATALOG: dict[int, tuple[str, int]] = {
     2106565: ("CANDELA 300 ML + REGALO", 74900),
     2133430: ("LAMPARA BLOOM", 99900),
     1893918: ("OLLA FREIDORA DE AIRE 4.5 L", 189900),
+    2293984: ("POLO PIQUE PREMIUM", 79900),
+}
+
+# Products with sizes/colors (Dropi type VARIABLE): product id -> {variation id: label}. A line
+# for one of these without a valid `variation_id` is refused, as Dropi does.
+VARIATIONS: dict[int, dict[int, str]] = {
+    2293984: {
+        5001201: "S / Negro",
+        5001202: "M / Verde Militar",
+        5001203: "L / Verde Militar",
+        5001204: "L / Negro",
+    },
 }
 
 # What Dropi would charge the dropshipper per unit (list_products `sale_price`), not the retail
 # price: the traffic light needs it to compute the profit.
-DEMO_COST: dict[int, int] = {2106565: 13500, 2133430: 38000, 1893918: 62000}
+DEMO_COST: dict[int, int] = {
+    2106565: 13500, 2133430: 38000, 1893918: 62000, 2293984: 28000,
+}
 
 # (id, name)
 DEPARTMENTS: list[tuple[int, str]] = [
@@ -78,6 +92,7 @@ CITIES: list[tuple[int, int, str, str]] = [
     (7, 5, "VILLAVICENCIO", "50001000"),
     (8, 4, "SOACHA", "25754000"),
     (9, 4, "FUSAGASUGA", "25290000"),
+    (10, 7, "CALIMA", "76126000"),  # "Cali" also finds it: the exact name wins
 ]
 CARRIERS: list[tuple[int, str]] = [
     (1, "ENVIA"),
@@ -135,6 +150,10 @@ DEMO_TOOLS: list[dict[str, str]] = [
 PROFILE_RISKY = ("Nuevo", "Riesgosa", 18.0, 82.0)
 PROFILE_SAFE = ("Frecuente", "Segura", 87.88, 12.12)
 RISKY_PHONES = {"3000000103"}
+# Buyers whose orders Dropi's core refuses ("core rejected the request") while the scenario
+# "Dropi rechaza el pedido" holds a rejection budget for them (see DemoStore.set_reject).
+REJECT_PREFIX = "30000008"
+CORE_REJECTED = "core rejected the request"
 RISKY_PREFIX = "30000009"
 NO_PROFILE_PHONES = {"3000000102"}
 NO_PROFILE_TEXT = "No se encontró huella para este teléfono"
@@ -158,9 +177,18 @@ def _stamp(moment: datetime | None = None) -> str:
     return (moment or _now_local()).isoformat()
 
 
-def _city_row(name: str) -> tuple[int, int, str, str] | None:
-    wanted = _fold(name)
-    return next((c for c in CITIES if _fold(c[2]) == wanted), None)
+def _city_row(name: str, department: str = "") -> tuple[int, int, str, str] | None:
+    """Dropi's city for the text of an order: the exact name, else the name once cleaned the way
+    TuyOS cleans it for search_cities ("Cali Valle" -> CALI). The simulator is as forgiving as
+    Dropi's panel here, so a city TuyOS could find still creates the order."""
+    from app.services.dropi_mcp import _city_candidates
+
+    for candidate in (name, *_city_candidates(name, department)):
+        wanted = _fold(candidate)
+        found = next((c for c in CITIES if _fold(c[2]) == wanted), None)
+        if found:
+            return found
+    return None
 
 
 def _guide_for(dropi_id: int) -> str:
@@ -171,7 +199,7 @@ def _guide_for(dropi_id: int) -> str:
 
 
 def _empty() -> dict[str, Any]:
-    return {"next_id": DEMO_DROPI_BASE + 1, "seq": 0, "orders": {}, "log": []}
+    return {"next_id": DEMO_DROPI_BASE + 1, "seq": 0, "orders": {}, "log": [], "reject": {}}
 
 
 def _normalized(value: dict[str, Any] | None) -> dict[str, Any]:
@@ -297,6 +325,34 @@ class DemoStore:
                 record["carrier"] = record.get("carrier") or "ENVIA"
             record["history"].append({"status": status, "at": datetime.now(TZ).isoformat()})
             return copy.deepcopy(record)
+
+        return await self.mutate(fn)
+
+    async def set_reject(self, phone: str, attempts: int) -> None:
+        """Dropi's core refuses the next `attempts` create_order calls for this phone."""
+        key = re.sub(r"\D", "", str(phone))[-10:]
+
+        def fn(state: dict[str, Any]) -> None:
+            if attempts > 0:
+                state["reject"][key] = int(attempts)
+            else:
+                state["reject"].pop(key, None)
+
+        await self.mutate(fn)
+
+    async def take_reject(self, phone: str) -> bool:
+        """True (and one attempt used up) while the phone still has rejections left."""
+        key = re.sub(r"\D", "", str(phone))[-10:]
+
+        def fn(state: dict[str, Any]) -> bool:
+            left = int(state["reject"].get(key, 0))
+            if left <= 0:
+                return False
+            if left == 1:
+                state["reject"].pop(key)
+            else:
+                state["reject"][key] = left - 1
+            return True
 
         return await self.mutate(fn)
 
@@ -538,7 +594,8 @@ def _log_args(args: dict[str, Any]) -> dict[str, Any]:
             clean[key] = value
     if "products" in clean and isinstance(clean["products"], list):
         clean["products"] = [
-            {k: p.get(k) for k in ("id", "quantity", "price") if isinstance(p, dict)}
+            {k: p.get(k) for k in ("id", "quantity", "price", "variation_id")
+             if isinstance(p, dict) and p.get(k) is not None}
             for p in clean["products"]
         ]
     return clean
@@ -661,7 +718,7 @@ class DemoMcpSession:
         for field in ("name", "surname", "dir"):
             if not str(args.get(field) or "").strip():
                 return _error(f"Falta el campo «{field}» para crear el pedido")
-        city = _city_row(str(args.get("city") or ""))
+        city = _city_row(str(args.get("city") or ""), str(args.get("state") or ""))
         if city is None:
             return _error(
                 f"La ciudad «{args.get('city')}» no existe en Dropi: búscala con search_cities"
@@ -669,6 +726,8 @@ class DemoMcpSession:
         phone = re.sub(r"\D", "", str(args.get("phone") or ""))[-10:]
         if len(phone) != 10 or not phone.startswith("3"):
             return _error("El celular debe tener 10 dígitos y empezar por 3")
+        if phone.startswith(REJECT_PREFIX) and await self.store.take_reject(phone):
+            return _error(CORE_REJECTED)  # no reason, like the real core
         lines = args.get("products") or []
         if not lines:
             return _error("El pedido necesita al menos un producto")
@@ -682,9 +741,19 @@ class DemoMcpSession:
                 return _error("Producto inválido: revisa id, cantidad y precio")
             if product_id not in CATALOG:
                 return _error(f"El producto {product_id} no está en el catálogo de Dropi")
-            products.append(
-                {"id": product_id, "name": CATALOG[product_id][0], "qty": qty, "price": price}
-            )
+            entry = {"id": product_id, "name": CATALOG[product_id][0], "qty": qty, "price": price}
+            if product_id in VARIATIONS:
+                try:
+                    variation = int(line.get("variation_id"))
+                except (TypeError, ValueError):
+                    variation = 0
+                if variation not in VARIATIONS[product_id]:
+                    return _error(
+                        f"El producto {product_id} tiene talla y color: falta una variación válida"
+                    )
+                entry["variation_id"] = variation
+                entry["variation"] = VARIATIONS[product_id][variation]
+            products.append(entry)
         record = await self.store.add_order(
             {
                 "name": str(args["name"]).strip(),
@@ -738,7 +807,12 @@ class DemoMcpSession:
 
     async def _tool_search_cities(self, args: dict[str, Any]) -> _Sim:
         wanted = _fold(str(args.get("name") or ""))
-        found = [c for c in CITIES if wanted and wanted in _fold(c[2])]
+        # Like Dropi: a partial match on the city name ("Cali" also finds "CALIMA"); the whole
+        # text must be inside the name, so "Cali Valle" or "Bogotá D.C." find nothing.
+        found = sorted(
+            (c for c in CITIES if len(wanted) >= 2 and wanted in _fold(c[2])),
+            key=lambda c: (_fold(c[2]) != wanted, not _fold(c[2]).startswith(wanted), c[2]),
+        )[:10]
         rows = [[c[0], c[1], c[2], c[3], ""] for c in found]
         text = "\n".join(
             [

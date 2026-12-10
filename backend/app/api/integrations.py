@@ -125,7 +125,10 @@ async def integration_alerts(
         from app.services.dropi import active_dropi_mcp
 
         if not getattr(active_dropi_mcp(), "real_connected", False):
-            return []  # simulated Dropi cannot fail
+            # The simulated Dropi cannot fail; the others (e.g. the demo's "Sin crédito" of
+            # Anthropic) still show.
+            alerts = await list_alerts(session)
+            return [a for a in alerts if a["key"] not in ("dropi", "dropi_wallet")]
     return await list_alerts(session)
 
 

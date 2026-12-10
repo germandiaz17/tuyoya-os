@@ -17,8 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import Settings
-from app.models import Message, Order, Setting
+from app.models import Message, Order, Product, Setting, Task
 from app.queue import JobQueue
+from app.services.alerts import clear_alert
 from app.services.conversations import InboundResult, handle_inbound
 from app.services.demo_dropi import (
     MENU,
@@ -39,7 +40,9 @@ log = logging.getLogger(__name__)
 DEMO_SHOPIFY_BASE = 990_000_000_000_000
 DEMO_TAG = "tuyos-demo"
 MIN_LIVE_NUMBER = 9101
-DEMO_SETTING_KEYS = ("demo_dropi", "demo_seed", "last_sweep", "last_status_sync")
+DEMO_SETTING_KEYS = (
+    "demo_dropi", "demo_seed", "demo_board", "last_sweep", "last_status_sync",
+)
 DEMO_PHONE_LIKE = "+573000000%"
 
 SCENARIOS = ("normal", "riesgoso", "faltan_datos", "shopify_sube")
@@ -48,7 +51,11 @@ PRODUCTS: dict[str, tuple[str, int]] = {
     "candela": ("Candela aromática 300 ml + regalo", 74900),
     "bloom": ("Lámpara Bloom", 99900),
     "olla": ("Olla freidora de aire 4.5 L", 189900),
+    "polo": ("Polo Piqué Premium", 79900),
 }
+# Shopify variant (title, SKU = Dropi variation id) of the variable product, for the
+# "Talla y color" scenario: TuyOS reads the SKU of "polo" as Dropi's variation id.
+POLO_VARIANT = ("M / Verde Militar", "5001202")
 
 
 class DemoError(Exception):
@@ -171,7 +178,11 @@ def _seconds(until: datetime | None, by: Any) -> int:
 
 
 def store_payload(
-    number: int, customer: DemoCustomer, product: str, with_barrio: bool = True
+    number: int,
+    customer: DemoCustomer,
+    product: str,
+    with_barrio: bool = True,
+    variant: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     title, price = PRODUCTS[product]
     first, _, last = customer.name.partition(" ")
@@ -195,9 +206,16 @@ def store_payload(
             "address1": customer.address1,
             "address2": customer.address2 if with_barrio else "",
         },
-        "line_items": [{"title": title, "quantity": 1, "price": f"{price}.00", "sku": ""}],
+        "line_items": [_line(title, price, variant)],
         "note_attributes": [],
     }
+
+
+def _line(title: str, price: int, variant: tuple[str, str] | None) -> dict[str, Any]:
+    line: dict[str, Any] = {"title": title, "quantity": 1, "price": f"{price}.00", "sku": ""}
+    if variant:
+        line["variant_title"], line["sku"] = variant
+    return line
 
 
 async def next_number(session: AsyncSession) -> int:
@@ -230,6 +248,7 @@ async def create_store_order(
     product: str = "candela",
     number: int | None = None,
     customer: DemoCustomer | None = None,
+    variant: tuple[str, str] | None = None,
 ) -> Order:
     """A Shopify order arrives: same path as the webhook, then the worker jobs run inline."""
     if scenario not in SCENARIOS:
@@ -240,7 +259,9 @@ async def create_store_order(
     if customer is None:
         pool = RISKY_CUSTOMERS if scenario == "riesgoso" else CUSTOMERS
         customer = await _free_customer(session, pool, number)
-    payload = store_payload(number, customer, product, with_barrio=scenario != "faltan_datos")
+    payload = store_payload(
+        number, customer, product, with_barrio=scenario != "faltan_datos", variant=variant
+    )
     order, created = await upsert_from_shopify(
         session, parse_order(payload), payload, settings.test_tags
     )
@@ -368,6 +389,7 @@ async def reset_demo(session: AsyncSession) -> int:
     ).first()
     if real is not None:
         raise DemoError(409, "Hay pedidos reales en esta base: no borro nada")
+    await clear_board(session)
     query = (
         select(Order)
         .where(Order.shopify_id >= DEMO_SHOPIFY_BASE)
@@ -382,4 +404,22 @@ async def reset_demo(session: AsyncSession) -> int:
     )
     await session.execute(delete(Setting).where(Setting.key.in_(DEMO_SETTING_KEYS)))
     await session.commit()
+    await clear_alert("assistant")  # the simulated "Sin crédito" banner, if it was on
     return len(orders)
+
+
+async def clear_board(session: AsyncSession) -> int:
+    """Delete the demo tasks (and the demo products no other task uses) of the Tablero."""
+    row = await session.get(Setting, "demo_board")
+    ids = list((row.value or {}).get("tasks", [])) if row else []
+    names = list((row.value or {}).get("products", [])) if row else []
+    if ids:
+        await session.execute(delete(Task).where(Task.id.in_(ids)))
+    for name in names:
+        used = (
+            await session.execute(select(Task.id).join(Product).where(Product.name == name))
+        ).first()
+        if used is None:
+            await session.execute(delete(Product).where(Product.name == name))
+    await session.flush()
+    return len(ids)

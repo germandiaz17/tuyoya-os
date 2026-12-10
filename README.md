@@ -4,7 +4,7 @@
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Angular](https://img.shields.io/badge/frontend-Angular-dd0031)
-![Tests](https://img.shields.io/badge/tests-785%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-804%20passing-brightgreen)
 
 Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: recibe el pedido de Shopify, lo valida, pide la confirmación al cliente por WhatsApp, lo crea (o lo encuentra) en Dropi mediante el **MCP de Dropi** y sigue el envío hasta la entrega.
 
@@ -14,7 +14,7 @@ Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: re
 - **Try it in two commands** (no credentials needed; WhatsApp, Shopify and Dropi writes are simulated):
   `cp .env.demo.example .env` then `docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build`. Open http://localhost:8081, password `demo`, menu "Demo".
 - **Dropi MCP tools:** <!-- metric:dropi_tools_production -->9<!-- /metric --> tools in the production flow (`list_orders`, `get_order`, `create_order`, `quote_shipping`, `search_cities`, `list_departments`, `list_carriers`, `get_customer_fingerprint_profile`); `list_statuses` offline; `list_products` and `list_categories` only in the simulator. See [section 3](#3-herramientas-del-mcp-de-dropi-que-usa-tuyos).
-- **Tests:** <!-- metric:tests_collected -->785<!-- /metric --> backend cases (<!-- metric:classifier_cases -->188<!-- /metric --> of them walk every real Dropi status text), no network or secrets needed. <!-- metric:frontend_spec_files -->0<!-- /metric --> frontend tests. The PWA is installable with Web Push but has no offline cache.
+- **Tests:** <!-- metric:tests_collected -->804<!-- /metric --> backend cases (<!-- metric:classifier_cases -->188<!-- /metric --> of them walk every real Dropi status text), no network or secrets needed. <!-- metric:frontend_spec_files -->0<!-- /metric --> frontend tests. The PWA is installable with Web Push but has no offline cache.
 - **What is still missing from the MCP:** confirming an order, solving novelties, opening support cases, structured novelty data and descriptive errors. See [section 10](#10-herramientas-que-le-faltan-al-mcp-de-dropi).
 - The code and identifiers are in English; the panel and the customer messages are in Spanish (Colombia).
 
@@ -28,7 +28,7 @@ Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: re
 - **Uso del MCP de Dropi:** <!-- metric:dropi_tools_production -->9<!-- /metric --> herramientas en el flujo de producción, con OAuth 2.1 (PKCE) y una traza `tool_call` en el historial del pedido para el despacho, la lectura de estados y el asistente.
 - **Semáforo de rentabilidad:** cada pedido se evalúa (perfil del comprador, flete más barato entre transportadoras, costo del producto) y queda verde (pasa solo), amarillo (necesita al asistente o una persona) o rojo (no conviene despachar). Se ve en cada pedido y se filtra en todas las tablas; todos los pedidos reciben mensaje igual.
 - **Protege el margen:** revisa el riesgo de devolución (R3, R4 y R6, con datos de Dropi) para decidir si se despacha, sin dejar de escribirle al cliente, y busca el pedido en Dropi antes de crearlo, porque la app de Shopify puede haberlo subido ya.
-- **Verificable:** <!-- metric:tests_collected -->785<!-- /metric --> casos de prueba del backend sin red ni secretos, una demo completa en dos comandos y documentos cuyas rutas, símbolos y números se comprueban con un script.
+- **Verificable:** <!-- metric:tests_collected -->804<!-- /metric --> casos de prueba del backend sin red ni secretos, una demo completa en dos comandos y documentos cuyas rutas, símbolos y números se comprueban con un script.
 - **Límites declarados:** sin tests de frontend, PWA sin caché offline, confirmar en Dropi y resolver novedades siguen siendo pasos manuales (el MCP no tiene esas herramientas). Detalle en [EVALUATION.md](EVALUATION.md#7-limitaciones).
 
 ## Por qué es técnicamente difícil
@@ -55,6 +55,8 @@ TuyOS automatiza ese camino y protege el margen:
 - Pide la confirmación por WhatsApp (plantillas aprobadas de Meta) y atiende las respuestas con un asistente (Claude) que completa datos faltantes, cotiza y consulta el estado del envío.
 - Crea el pedido en Dropi con el MCP, sin duplicados, y sigue el estado cada 15 minutos hasta la entrega o la devolución, avisando al cliente en los hitos (despachado, reparto, novedad, oficina).
 - Deja en el historial del pedido una **traza de las llamadas al MCP** del despacho, de la lectura de estados y del asistente (`tool_call`), visible en el panel.
+- **No deja nada quieto:** si un cliente no responde una novedad o no recoge en oficina, reenvía la plantilla a las 24 h y avisa al dueño a las 48 h; si Dropi rechaza un pedido sin motivo, reintenta solo y deja el botón **Reintentar en Dropi**.
+- **Se vigila a sí mismo:** el estado de Dropi, WhatsApp, Claude, Shopify y el respaldo diario de la base se ve en verde, amarillo o rojo, con alerta al celular cuando algo cae (por ejemplo, la API de Claude sin crédito).
 - Expone un servidor MCP propio para que agentes de IA consulten y operen TuyOS.
 
 ## 2. Arquitectura
@@ -96,7 +98,7 @@ Servidor: `https://mcp.dropi.co/mcp` (streamable HTTP, OAuth). De las <!-- metri
 | `list_statuses` | Fuera de línea: generó `backend/tests/fixtures/dropi_statuses.txt` (<!-- metric:classifier_cases -->188<!-- /metric --> estados). También responde en el simulador. | Base de la tabla de `backend/app/services/dropi_status.py:classify`. |
 | `list_products`, `list_categories` | Solo el simulador del modo demo (`backend/app/services/demo_dropi.py:DemoMcpSession`) | En producción el mapeo de productos está en `DROPI_PRODUCT_MAP`. |
 
-Dejan un evento `tool_call` en el pedido (herramienta, argumentos sin datos largos, resumen en español, `ok`, milisegundos) las llamadas del despacho (`list_orders`, `create_order`), las lecturas de `get_order` que traen un estado nuevo de Dropi y las herramientas del asistente de chat. Los resultados de `quote_shipping` y de la huella (R3 y R4) quedan en los eventos `risk_assessed` y `risk_warning`, no como `tool_call`. La salida del MCP llega como texto TOON y se interpreta con `parse_toon`. La tabla completa, con el test de cada herramienta, está en [EVALUATION.md](EVALUATION.md#4-las-herramientas-del-mcp-de-dropi).
+Cada llamada deja un evento `tool_call` en el pedido (herramienta, argumentos sin datos largos, resumen en español, `ok`, milisegundos): la cotización y la huella al evaluar el riesgo (`backend/app/services/risk.py:assess`), la búsqueda, la cotización que elige la transportadora y la creación al despachar (`backend/app/worker.py:dispatch_confirmed`), las lecturas de `get_order` que traen un estado nuevo y las herramientas del asistente. Los reintentos y los rechazos de `create_order` quedan con la respuesta completa de Dropi. El panel los muestra como **Historial MCP** en el detalle del pedido (`frontend/src/app/tool-trace.ts`). La salida del MCP llega como texto TOON y se interpreta con `parse_toon`. La tabla completa, con el test de cada herramienta, está en [EVALUATION.md](EVALUATION.md#4-las-herramientas-del-mcp-de-dropi).
 
 ## 4. Pruébalo en 2 comandos
 
@@ -130,6 +132,8 @@ El menú **Demo** lleva un paso a paso; cada botón ejecuta el código real de T
 
 Además hay escenarios para crear pedidos: **Cliente riesgoso (R3)** (la huella del comprador supera el límite y TuyOS lo retiene para revisión en vez de escribirle), datos faltantes (sin barrio) y pedido que Shopify ya subió a Dropi. Guion de grabación en [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
 
+El grupo **Funciones nuevas** del menú Demo muestra, con el código real contra el simulador: Dropi rechaza un pedido (reintento automático, rechazo completo en el Historial MCP y botón **Reintentar en Dropi**), una ciudad mal escrita que se limpia («Cali Valle» → CALI) y otra que Dropi no reconoce (se le pide el municipio al cliente), un producto con talla y color (`variation_id`), una confirmación con palabras naturales («Así es mi pedido tal cual»), una novedad sin respuesta (reenvío a las 24 h y alerta a las 48 h), un mensaje sin responder (**Volver a responder**) y Claude sin crédito (Integraciones en rojo y aviso).
+
 ### Capturas
 
 Todas salen de la demo en ejecución (modo demo, datos ficticios; el Dropi es el simulador, no el real).
@@ -138,11 +142,17 @@ Todas salen de la demo en ejecución (modo demo, datos ficticios; el Dropi es el
 
 | | |
 |---|---|
-| ![Guion de la demo](docs/assets/demo-guion.png) | Menú **Demo**: el paso «TuyOS lo crea en Dropi (MCP)» con las llamadas `list_orders` y `create_order`, y el registro de llamadas del simulador. |
-| ![Pedido con la traza de herramientas del MCP](docs/assets/pedido-traza-mcp.png) | Un pedido con su actividad de herramientas (`list_orders`, `create_order`, `get_order`) y duración de cada llamada. |
-| ![Integraciones](docs/assets/integraciones-mcp.png) | **Integraciones**: la conexión al MCP de Dropi (aquí simulada, con las herramientas del simulador). |
+| ![Pedidos con semáforo](docs/img/pedidos.png) | **Pedidos**: semáforo de rentabilidad (verde, amarillo, rojo) con filtro, estado de TuyOS y de Dropi, y transportadora. |
+| ![Historial MCP del pedido](docs/img/pedido-historial-mcp.png) | **Historial MCP** de un pedido: cada llamada al MCP de Dropi (`list_orders`, `create_order`, `get_order`, `quote_shipping`, huella) con resultado, duración y los argumentos enviados. |
+| ![Chat con el cliente](docs/img/chat.png) | **Chats**: la conversación de WhatsApp junto al pedido y el siguiente paso sugerido; **Volver a responder** cuando un mensaje quedó sin respuesta. |
+| ![Integraciones](docs/img/integraciones.png) | **Integraciones**: estado de Dropi MCP, WhatsApp, Claude, Shopify y el respaldo diario (en la demo, simulados). |
+| ![Resumen](docs/img/resumen.png) | **Resumen**: lo que requiere una decisión del dueño hoy. |
+| ![Guion de la demo](docs/assets/demo-guion.png) | Menú **Demo**: el paso «TuyOS lo crea en Dropi (MCP)» con las llamadas `list_orders` y `create_order`. |
 | ![Cliente riesgoso](docs/assets/riesgo-r3.png) | El escenario «Cliente riesgoso (R3)»: el pedido queda en revisión con el motivo. |
-| ![Resumen](docs/assets/hoy-resumen.png) | **Hoy**: lo que requiere decisión del dueño (R3, posible duplicado, confirmar en Dropi, falta barrio). |
+
+En el celular el panel funciona como app instalable (PWA):
+
+<img src="docs/img/pedidos-movil.png" alt="Pedidos en el celular" width="260">
 
 ## 5. Instalación real
 
@@ -180,15 +190,17 @@ Se evalúan al enviar la confirmación, pero solo deciden el despacho: el client
 | Regla | Qué hace | Dónde |
 |---|---|---|
 | **R1** | Zonas bloqueadas por flete alto (`BLOCKED_ZONES`, por defecto Amazonas, San Andrés y Providencia). | `app/services/validation.py` |
-| **R2** | Ciudad válida; si no, se le pide al cliente. | `validation.py` |
+| **R2** | Ciudad válida y reconocida por Dropi (`search_cities`, probando también el nombre limpio: «Cali Valle» → «Cali»); si Dropi no la reconoce, se le pide el municipio al cliente antes de confirmar. | `validation.py`, `dropi_mcp.py:_city_candidates` |
 | **R5** | Datos completos: apellido, teléfono, dirección y barrio en zona urbana (`REQUIRE_NEIGHBORHOOD`). Lo que falta se pide por WhatsApp. | `validation.py` |
 | **R3** | Bloquea si la probabilidad de devolución del comprador (huella de Dropi) llega a `MAX_RETURN_PROBABILITY`. Sin historial no bloquea. | `app/services/risk.py` |
 | **R4** | Bloquea si la pérdida en caso de devolución (flete más barato × `RETURN_LOSS_FACTOR`) supera `MAX_RETURN_LOSS`, o si ninguna transportadora cubre el destino. | `risk.py` |
+| **R6** | Flete alto (más de `HIGH_FREIGHT`) con un comprador que entrega menos de `HIGH_FREIGHT_MIN_DELIVERY` %: espera revisión. | `risk.py` |
+| **R7** | Ganancia esperada negativa (probabilidad de entrega × margen − probabilidad de devolución × pérdida): rojo. Si es positiva pero no supera el flete, amarillo. | `risk.py` |
 | **R12** | Los pedidos con etiquetas de prueba (`TEST_ORDER_TAGS`) nunca llegan a Dropi. | `app/services/orders.py` |
 
 Un **error del MCP al cotizar no es "sin cobertura"**: R4 no bloquea y deja una advertencia (`risk_warning`) en el historial del pedido; R3 sigue activa. Solo "ninguna transportadora cubre el destino" bloquea. Igual con R3: si la consulta de la huella falla, el pedido sigue y queda la advertencia «R3 sin verificar»; un comprador sin historial no genera advertencia (`backend/app/services/risk.py:assess`, `tests/test_risk_dispatch.py::test_fingerprint_failure_leaves_an_r3_warning`).
 
-Las reglas R6 a R11 son reglas operativas del documento de requisitos y no se automatizan en este repositorio.
+Las reglas R8 a R11 son reglas operativas del documento de requisitos y no se automatizan en este repositorio.
 
 ## 7. Estructura de carpetas
 
@@ -231,7 +243,7 @@ cd backend && python -m venv .venv && . .venv/bin/activate && pip install -e ".[
 cd frontend && npm ci && npx ng build
 ```
 
-Las pruebas del backend (<!-- metric:tests_collected -->785<!-- /metric --> casos, <!-- metric:classifier_cases -->188<!-- /metric --> de ellos del clasificador de estados) corren sin red ni secretos: base SQLite en memoria y un conector MCP falso. El frontend no tiene pruebas automáticas (<!-- metric:frontend_spec_files -->0<!-- /metric -->); solo se comprueba que compila. Detalle en [docs/TESTING.md](docs/TESTING.md).
+Las pruebas del backend (<!-- metric:tests_collected -->804<!-- /metric --> casos, <!-- metric:classifier_cases -->188<!-- /metric --> de ellos del clasificador de estados) corren sin red ni secretos: base SQLite en memoria y un conector MCP falso. El frontend no tiene pruebas automáticas (<!-- metric:frontend_spec_files -->0<!-- /metric -->); solo se comprueba que compila. Detalle en [docs/TESTING.md](docs/TESTING.md).
 
 ## 9. Errores de Dropi y caída de la sesión
 

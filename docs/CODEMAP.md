@@ -46,8 +46,8 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/api/auth.py` | 46 | Panel login: POST /api/auth/login trades the admin password for a bearer token. |
 | `backend/app/api/board.py` | 177 | Board API for the panel (the owner). |
 | `backend/app/api/conversations.py` | 332 | Chat inbox: one conversation per customer phone, built from the messages table. |
-| `backend/app/api/demo.py` | 538 | Demo mode control API (/api/demo/*). |
-| `backend/app/api/integrations.py` | 270 | Integrations panel: what is connected, and the Dropi MCP OAuth login (connect / callback / disconnect / test). |
+| `backend/app/api/demo.py` | 578 | Demo mode control API (/api/demo/*). |
+| `backend/app/api/integrations.py` | 273 | Integrations panel: what is connected, and the Dropi MCP OAuth login (connect / callback / disconnect / test). |
 | `backend/app/api/orders.py` | 480 | Orders API for the panel: list, summary, detail, data fixes, manual actions and notices. |
 | `backend/app/api/push.py` | 89 | Web Push API: VAPID public key, browser subscription and a test notification. |
 | `backend/app/api/sweeps.py` | 39 | Shipment sweep API: last result and a manual run. |
@@ -65,17 +65,18 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/services/assistant.py` | 681 | Chat assistant (Claude): a tool-using agent that reads customer replies and answers them. |
 | `backend/app/services/board.py` | 202 | Shared work board (TuyoYa AI): tasks, comments and products. |
 | `backend/app/services/conversations.py` | 255 | Customer conversations: order summary helpers and handling of inbound replies. |
-| `backend/app/services/demo.py` | 385 | Demo mode orchestration: fictitious store orders, a simulated customer and a simulated Dropi, all driven through the... |
-| `backend/app/services/demo_dropi.py` | 815 | Demo mode: a Dropi simulator that sits under the MCP session layer. |
-| `backend/app/services/demo_seed.py` | 174 | Demo mode seed: ten orders in ten different states, reached by running the REAL flow (upsert_from_shopify, review, ri... |
+| `backend/app/services/demo.py` | 425 | Demo mode orchestration: fictitious store orders, a simulated customer and a simulated Dropi, all driven through the... |
+| `backend/app/services/demo_dropi.py` | 889 | Demo mode: a Dropi simulator that sits under the MCP session layer. |
+| `backend/app/services/demo_scenarios.py` | 350 | Demo mode: scenarios for the newer features. |
+| `backend/app/services/demo_seed.py` | 256 | Demo mode seed: ten orders in ten different states, reached by running the REAL flow (upsert_from_shopify, review, ri... |
 | `backend/app/services/demo_whatsapp.py` | 65 | Demo mode: WhatsApp without Meta. |
 | `backend/app/services/dispatch.py` | 40 | Build the Dropi order request for a confirmed order. |
 | `backend/app/services/dropi.py` | 225 | Dropi access for the rest of TuyOS: the `DropiClient` contract and client selection. |
 | `backend/app/services/dropi_errors.py` | 72 | Typed Dropi errors, shared by every Dropi client (MCP and legacy HTTP). |
 | `backend/app/services/dropi_http.py` | 271 | Legacy Dropi Integrations API client (sandbox, https://test-api.dropi.co/integrations). |
-| `backend/app/services/dropi_mcp.py` | 974 | Dropi's official MCP server (https://mcp.dropi.co/mcp): the client TuyOS uses in production. |
+| `backend/app/services/dropi_mcp.py` | 978 | Dropi's official MCP server (https://mcp.dropi.co/mcp): the client TuyOS uses in production. |
 | `backend/app/services/dropi_status.py` | 121 | One classifier for Dropi's status texts (Dropi has ~200 of them). |
-| `backend/app/services/health.py` | 234 | Integration health: one cheap check per integration, and an arq cron that alerts on failures. |
+| `backend/app/services/health.py` | 242 | Integration health: one cheap check per integration, and an arq cron that alerts on failures. |
 | `backend/app/services/mcp_oauth.py` | 553 | OAuth 2.1 (PKCE S256) client for a remote MCP server: discovery, dynamic client registration, authorization-code exch... |
 | `backend/app/services/notices.py` | 91 | Send a customer notice template (novedad, dirección, guía, reparto...) for one order. |
 | `backend/app/services/novelty.py` | 154 | Delivery incidents (novedades): what the customer answered and the exact next action. |
@@ -98,7 +99,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 
 | File | Lines | What it is |
 | --- | ---: | --- |
-| `frontend/src/app/api.ts` | 216 | HTTP layer of the panel: one typed method per backend route, the bearer-token interceptor and the TypeScript shapes o... |
+| `frontend/src/app/api.ts` | 220 | HTTP layer of the panel: one typed method per backend route, the bearer-token interceptor and the TypeScript shapes o... |
 | `frontend/src/app/app.config.ts` | 15 | Angular application config: router, HTTP client and the auth interceptor from api.ts. |
 | `frontend/src/app/app.routes.ts` | 24 | Routes of the panel. |
 | `frontend/src/app/app.ts` | 126 | App shell: side nav on desktop, tab bar on phones, router outlet and two banners. |
@@ -117,11 +118,11 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | File | Lines | What it is |
 | --- | ---: | --- |
 | `frontend/src/app/pages/board.ts` | 365 | Task board ("Tablero"): the work of the agents in columns (to approve, to do, doing, done). |
-| `frontend/src/app/pages/demo.ts` | 405 | Demo panel (route /demo, only linked in DEMO_MODE): the guided 8-step script of the order lifecycle, each step callin... |
+| `frontend/src/app/pages/demo.ts` | 486 | Demo panel (route /demo, only linked in DEMO_MODE): the guided 8-step script of the order lifecycle, each step callin... |
 | `frontend/src/app/pages/inbox.ts` | 522 | Chat inbox ("Chats"): conversations from /api/conversations, one thread per phone, refreshed every 8 s. |
 | `frontend/src/app/pages/integrations.ts` | 246 | Integrations page: status of Dropi, WhatsApp, Shopify and Claude from /api/integrations. |
 | `frontend/src/app/pages/login.ts` | 44 | Login page: posts the admin password to /api/auth/login and stores the bearer token. |
-| `frontend/src/app/pages/orders.ts` | 629 | Orders page ("Pedidos"): filterable list, order detail with its event timeline and the owner's actions (confirm, canc... |
+| `frontend/src/app/pages/orders.ts` | 634 | Orders page ("Pedidos"): filterable list, order detail with its event timeline and the owner's actions (confirm, canc... |
 | `frontend/src/app/pages/summary.ts` | 334 | "Hoy" page: order counts by group, the attention queue (what needs a human decision) and the result of the last shipm... |
 
 ### `frontend/public`

@@ -4,7 +4,7 @@ Este documento explica cómo correr las pruebas del backend, con qué dobles cor
 
 ## Resumen
 
-- <!-- metric:tests_collected -->785<!-- /metric --> casos recolectados en <!-- metric:test_files -->49<!-- /metric --> archivos de `backend/tests/`.
+- <!-- metric:tests_collected -->804<!-- /metric --> casos recolectados en <!-- metric:test_files -->50<!-- /metric --> archivos de `backend/tests/`.
 - <!-- metric:classifier_cases -->188<!-- /metric --> de esos casos son un solo test parametrizado (`tests/test_dropi_status.py::test_every_dropi_status_is_classified_or_informational`): uno por cada línea del fixture `backend/tests/fixtures/dropi_statuses.txt`, que son los textos de estado reales de Dropi. No son 188 escenarios distintos: es una sola comprobación repetida sobre cada texto.
 - Los tests no usan red ni secretos. La base es SQLite en memoria; en producción es Postgres.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> archivos de prueba. El frontend solo se comprueba compilando (`make build`).
@@ -69,12 +69,13 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 | `tests/test_board.py` | 5 | Tablero de tareas y servidor MCP de agentes: flujo con puerta de aprobación, nombre obligatorio, endpoint oculto sin token. |
 | `tests/test_backup_health.py` | 6 | Respaldo diario: verde si el último respaldo salió bien hace menos de 26 h, amarillo sin respaldos o viejo, rojo si falló o tiene más de 50 h; alerta con clave propia. |
 | `tests/test_carrier_trace.py` | 3 | La cotización con que se elige la transportadora al despachar queda en el historial MCP (éxito y error) y no se repiten trazas idénticas. |
-| `tests/test_city_check.py` | 6 | Ciudad que Dropi no reconoce: se pide el municipio al cliente en vez de confirmar; otra ortografía no bloquea; Dropi caído es solo advertencia; limpieza de "Cali Valle" o "Bogotá D.C." antes de buscar. |
+| `tests/test_city_check.py` | 7 | Ciudad que Dropi no reconoce: se pide el municipio al cliente en vez de confirmar; otra ortografía no bloquea; Dropi caído es solo advertencia; limpieza de "Cali Valle" o "Bogotá D.C." antes de buscar. |
 | `tests/test_conversations.py` | 7 | Bandeja de chats: orden por último mensaje, hilo, ventana de 24 horas, envío y fallo (502). |
 | `tests/test_demo_api.py` | 14 | API de demo: 404 fuera de demo, login, validaciones, reinicio con y sin pedidos reales, integraciones simuladas e híbridas. |
 | `tests/test_demo_config.py` | 3 | Valores por defecto del modo demo y que nunca pisan el `.env`. |
 | `tests/test_demo_dropi.py` | 15 | Simulador de Dropi: textos TOON que el parser lee, ids ficticios, creación y consulta con el cliente real, huella segura/riesgosa/ausente, enrutamiento híbrido. |
 | `tests/test_demo_flow.py` | 5 | Flujo completo de la demo por la API y escenarios: cliente riesgoso (R3), datos faltantes, pedido que Shopify ya subió; nada llega a Meta ni al Dropi real. |
+| `tests/test_demo_scenarios_new.py` | 17 | Escenarios "Funciones nuevas" de la demo: rechazo de Dropi y botón Reintentar, ciudad limpiada y ciudad desconocida, talla y color con `variation_id`, confirmación con palabras naturales, novedad sin respuesta (24 h y 48 h), mensaje sin respuesta, Claude sin crédito y restablecido, tablero sembrado; solo en modo demo. |
 | `tests/test_demo_seed.py` | 6 | Semilla de 10 pedidos de demo: idempotente, respeta la bandera, reinicio, se niega con pedidos reales. |
 | `tests/test_demo_whatsapp.py` | 4 | WhatsApp simulado: solo en demo, nunca toca la red. |
 | `tests/test_dispatch_mcp.py` | 7 | Anti-duplicados del despacho: vincula en vez de crear, crea si no hay nada, la búsqueda fallida nunca crea (excepción o error de herramienta), solo cancelados va al dueño. |
@@ -84,7 +85,7 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 | `tests/test_followups.py` | 10 | Seguimiento automático: reenvío de la plantilla de novedad u oficina a las 24 h sin respuesta (una vez, máximo 2), alerta al dueño a las 48 h, se detiene si el cliente responde. |
 | `tests/test_dropi_status.py` | 208 | Clasificador de estados: un caso por cada texto real del fixture (188) y las pruebas de normalización, variantes con codificación rota y desconocidos. |
 | `tests/test_dropi_sync.py` | 17 | Sincronización de estados y vínculo de pedidos de Dropi: estados cerrados, `PENDIENTE CONFIRMACION`, avisos una vez por cambio, no vincular un pedido de otro. |
-| `tests/test_health.py` | 8 | Salud de integraciones: Anthropic sin crédito en rojo y recuperado, alerta una sola vez y se limpia, WhatsApp, Dropi y el endpoint. |
+| `tests/test_health.py` | 9 | Salud de integraciones: Anthropic sin crédito en rojo y recuperado, alerta una sola vez y se limpia, WhatsApp, Dropi y el endpoint. |
 | `tests/test_integrations.py` | 23 | OAuth 2.1 del MCP de Dropi (descubrimiento, registro, PKCE, refresco), endpoints de Integraciones del panel, alertas y prueba de conexión. |
 | `tests/test_mcp_errors.py` | 12 | Errores tipados: `safe_error`, jerarquía, error JSON-RPC sin reintento, timeout y red, 401, errores de cotización, huella. |
 | `tests/test_mcp_oauth_keepalive.py` | 2 | Durabilidad de la sesión de Dropi: errores transitorios no la desconectan y el margen de renovación es de 10 minutos. |

@@ -97,6 +97,9 @@ export interface DemoState {
 export type DemoScenario = 'normal' | 'riesgoso' | 'faltan_datos' | 'shopify_sube';
 export type DemoProduct = 'candela' | 'bloom' | 'olla';
 export type DemoJob = 'dispatch' | 'sync' | 'sweep';
+export type DemoFeature =
+  | 'dropi_rechaza' | 'ciudad' | 'talla_color' | 'palabras_naturales' | 'novedad_sin_respuesta'
+  | 'mensaje_sin_respuesta' | 'integracion_caida' | 'integracion_restablecida';
 
 /** localStorage key of the bearer token. */
 const KEY = 'tuyoya_token';
@@ -149,6 +152,7 @@ export class Api {
     return this.http.post<DemoStep>(`/api/demo/orders/${orderId}/dropi`, { status: status ?? null, novelty });
   }
   demoRun(job: DemoJob) { return this.http.post<DemoStep>('/api/demo/run', { job }); }
+  demoScenario(key: DemoFeature) { return this.http.post<DemoStep>('/api/demo/scenarios', { key }); }
   demoReset() { return this.http.post<{ ok: boolean; orders: number }>('/api/demo/reset', {}); }
 
   logout() {

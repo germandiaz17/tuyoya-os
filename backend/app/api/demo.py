@@ -35,6 +35,7 @@ from app.services.demo import (
     run_job,
 )
 from app.services.demo_dropi import MENU, NEXT, DemoStore, fingerprint_kind
+from app.services.demo_scenarios import run_scenario
 from app.services.demo_seed import seed
 from app.services.demo_whatsapp import settle_messages
 from app.services.dropi import active_dropi_mcp
@@ -105,6 +106,15 @@ class DropiAdvanceIn(BaseModel):
 class RunIn(BaseModel):
     """Which background job to run inline."""
     job: Literal["dispatch", "sync", "sweep"]
+
+
+class ScenarioIn(BaseModel):
+    """One of the "Funciones nuevas" scenarios (see app/services/demo_scenarios.py)."""
+    key: Literal[
+        "dropi_rechaza", "ciudad", "talla_color", "palabras_naturales",
+        "novedad_sin_respuesta", "mensaje_sin_respuesta", "integracion_caida",
+        "integracion_restablecida",
+    ]
 
 
 class DemoCall(BaseModel):
@@ -512,6 +522,36 @@ async def run(
     with _errors():
         message = await run_job(jobs, body.job)
     return await capture.finish(session, message, jobs, None)
+
+
+@router.post(
+    "/scenarios",
+    response_model=DemoStepOut,
+    dependencies=AUTH,
+    include_in_schema=False,  # keeps the documented API (docs/openapi.json) as it is
+    summary="Run a demo scenario for a newer feature",
+    responses={
+        401: {"description": "Missing, invalid or expired panel token"},
+        404: {"description": "DEMO_MODE is off: the demo API does not exist"},
+        422: {"description": "Unknown scenario"},
+    },
+)
+async def scenario(
+    body: ScenarioIn,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+    queue: JobQueue = Depends(get_queue),
+) -> DemoStepOut:
+    """Set up the outside world for one newer feature (Dropi refusing an order, an unknown
+    city, size and color, a natural yes, an unanswered novelty or message, a broken
+    integration) and run the real TuyOS code against it.
+
+    Returns what changed: events, WhatsApp messages and Dropi MCP calls.
+    """
+    capture = await _Capture.begin(session)
+    with _errors():
+        result, jobs = await run_scenario(session, settings, queue, body.key)
+    return await capture.finish(session, result.message, jobs, result.order_id, ok=result.ok)
 
 
 @router.post(

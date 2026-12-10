@@ -87,6 +87,12 @@ async def test_all_ok_by_default(session_factory):
     assert all(i["detail"] and i["checked_at"] for i in items.values())
 
 
+async def test_backup_is_simulated_ok_in_demo_mode(session_factory):
+    items = await by_key(session_factory, make_settings(demo_mode=True))
+    assert items["backup"]["status"] == "ok"
+    assert "Simulado" in items["backup"]["detail"]
+
+
 async def test_anthropic_credit_failure_is_down(session_factory):
     oid = await add_order(session_factory)
     await add_event(session_factory, oid, "assistant_failed", {"error": CREDIT})

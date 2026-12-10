@@ -677,7 +677,11 @@ class McpDropi:
         from app.services.dropi import DropiCreated
         city, state = _plain_text(request.city).upper(), _plain_text(request.department).upper()
         try:  # E3.7: send Dropi's own spelling of the city and department
-            target = await self._resolve_city(request.city, request.department)
+            target = None
+            for name in _city_candidates(request.city, request.department):  # "Cali Valle"->"Cali"
+                target = await self._resolve_city(name, request.department)
+                if target:
+                    break
             if target and target.get("name"):
                 city = str(target["name"])
                 state = await self._department_name(target.get("department_id")) or state

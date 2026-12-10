@@ -87,7 +87,8 @@ interface Step { title: string; when: string; bad: boolean; }
       .workspace-main { padding: 12px; }
       .tbl { min-width: 0; }
       .tbl td.cust { min-width: 0; }
-      .tbl th, .tbl td { padding-left: 8px; padding-right: 8px; }
+      .tbl th, .tbl td { padding-left: 5px; padding-right: 5px; }
+      .tbl td .sub { white-space: normal; overflow-wrap: anywhere; }
       .tbl .h-prod, .tbl .c-prod, .tbl .h-tot, .tbl .c-tot, .tbl .h-uds, .tbl .h-car, .tbl .h-upd, .tbl .c-uds, .tbl .c-car, .tbl .c-upd { display: none; }
       .tbl .under .m { display: inline; }
       .tbl th:first-child, .tbl td:first-child { padding-left: 12px; }
@@ -623,6 +624,10 @@ export class Orders implements OnInit, OnDestroy {
       case 'dropi_needs_confirmation': return 'Falta confirmarlo en Dropi';
       case 'handoff': return `El asistente te lo pasó: ${x['reason']}`;
       case 'chat_answered': return 'El asistente respondió al cliente';
+      case 'city_unrecognized': return `Dropi no conoce la ciudad «${x['city']}»: se le pidió el municipio al cliente`;
+      case 'followup_resent': return `Sin respuesta del cliente: se reenvió el aviso (${x['n']})`;
+      case 'followup_alert': return `${x['stage']} h sin respuesta del cliente: alerta al dueño para que lo llame`;
+      case 'assistant_failed': return `El asistente falló: ${x['error']}`;
       default: return e.type;
     }
   }

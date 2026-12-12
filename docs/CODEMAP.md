@@ -52,7 +52,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/api/board.py` | 178 | Board API for the panel (the owner). |
 | `backend/app/api/carriers.py` | 148 | Carriers API: ranking by real outcomes, a suggestion for a hypothetical order, manual sync. |
 | `backend/app/api/conversations.py` | 332 | Chat inbox: one conversation per customer phone, built from the messages table. |
-| `backend/app/api/demo.py` | 580 | Demo mode control API (/api/demo/*). |
+| `backend/app/api/demo.py` | 583 | Demo mode control API (/api/demo/*). |
 | `backend/app/api/integrations.py` | 273 | Integrations panel: what is connected, and the Dropi MCP OAuth login (connect / callback / disconnect / test). |
 | `backend/app/api/metrics.py` | 92 | Metrics API: real numbers per product, campaign assignment and a manual Meta sync. |
 | `backend/app/api/orders.py` | 513 | Orders API for the panel: list, summary, detail, data fixes, manual actions and notices. |
@@ -73,12 +73,12 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/services/alerts.py` | 118 | Integration alerts: a visible warning (and one push) when an integration stops working. |
 | `backend/app/services/assistant.py` | 685 | Chat assistant (Claude): a tool-using agent that reads customer replies and answers them. |
 | `backend/app/services/board.py` | 202 | Shared work board (TuyoYa AI): tasks, comments and products. |
-| `backend/app/services/carriers.py` | 784 | Carrier study: score every carrier on real outcomes and use it to choose the carrier of an order. |
+| `backend/app/services/carriers.py` | 785 | Carrier study: score every carrier on real outcomes and use it to choose the carrier of an order. |
 | `backend/app/services/conversations.py` | 275 | Customer conversations: order summary helpers and handling of inbound replies. |
-| `backend/app/services/demo.py` | 427 | Demo mode orchestration: fictitious store orders, a simulated customer and a simulated Dropi, all driven through the... |
+| `backend/app/services/demo.py` | 430 | Demo mode orchestration: fictitious store orders, a simulated customer and a simulated Dropi, all driven through the... |
 | `backend/app/services/demo_dropi.py` | 912 | Demo mode: a Dropi simulator that sits under the MCP session layer. |
 | `backend/app/services/demo_scenarios.py` | 350 | Demo mode: scenarios for the newer features. |
-| `backend/app/services/demo_seed.py` | 429 | Demo mode seed: ten orders in ten different states, reached by running the REAL flow (upsert_from_shopify, review, ri... |
+| `backend/app/services/demo_seed.py` | 523 | Demo mode seed: ten orders in ten different states, reached by running the REAL flow (upsert_from_shopify, review, ri... |
 | `backend/app/services/demo_whatsapp.py` | 65 | Demo mode: WhatsApp without Meta. |
 | `backend/app/services/dispatch.py` | 42 | Build the Dropi order request for a confirmed order. |
 | `backend/app/services/dropi.py` | 258 | Dropi access for the rest of TuyOS: the `DropiClient` contract and client selection. |

@@ -11,11 +11,13 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
-from app.models import Order, Setting
+from app.models import Order, OrderEvent, OrderStatus, Setting
 from app.queue import JobQueue, get_queue
 from app.services.board import OWNER, add_comment, create_task, update_task
 from app.services.demo import (
     DEMO_SHOPIFY_BASE,
+    HISTORY_FIRST,
+    HISTORY_LAST,
     DemoCustomer,
     InlineJobs,
     advance_dropi,
@@ -247,7 +249,7 @@ async def seed_ad_spend(now: datetime | None = None) -> int:
                 factor = 0.8 + 0.1 * ((back * 3 + n) % 5)  # 0.8 .. 1.2
                 shown = round(impressions * factor)
                 links = round(shown * 0.018)
-                purchases = round(links * 0.05)
+                purchases = round(links * 0.03)
                 session.add(AdSpendDaily(
                     day=today - timedelta(days=back), campaign_id=cid, campaign_name=name,
                     spend=round(spend * factor), impressions=shown, reach=round(shown * 0.7),
@@ -261,6 +263,95 @@ async def seed_ad_spend(now: datetime | None = None) -> int:
             session.add(Setting(key=SYNCED_KEY, value={"at": now.isoformat()}))
         await session.commit()
         return rows
+
+
+# Two weeks of past sales, so Métricas and "Hoy en números" read like a running store: about
+# seven orders a day across the products with ads, most delivered, some returned, the last days
+# still on the road. Fixed patterns, no randomness. Numbers 8001+ stay below the live demo orders.
+HISTORY_NUMBER = 8000
+HISTORY_DAYS = 14
+HISTORY_NAMES = (
+    "Laura Gómez", "Andrea Ruiz", "Paola Castro", "Diana Rojas", "Natalia Vargas", "Carolina Díaz",
+    "Juliana Moreno", "Valentina Ortiz", "Sandra López", "Mónica Herrera", "Camila Pardo",
+    "Luisa Mejía", "Tatiana Rincón", "Johana Cárdenas", "Liliana Suárez", "Marcela Peña",
+)
+HISTORY_PLACES = (
+    ("Bogotá D.C.", "BOGOTA"), ("Antioquia", "MEDELLIN"), ("Valle del Cauca", "CALI"),
+    ("Atlántico", "BARRANQUILLA"), ("Santander", "BUCARAMANGA"), ("Meta", "VILLAVICENCIO"),
+    ("Risaralda", "PEREIRA"), ("Tolima", "IBAGUE"),
+)
+HISTORY_PRODUCTS = ("candela", "candela", "bloom", "candela", "olla", "bloom", "candela")
+HISTORY_CARRIERS = ("ENVIA", "ENVIA", "INTERRAPIDISIMO", "COORDINADORA", "ENVIA")
+HISTORY_COUNT = sum(5 + (back * 7) % 4 for back in range(1, HISTORY_DAYS + 1))
+
+
+def history_orders(now: datetime) -> list[dict]:
+    """The past orders as plain dicts (number, status, created_at, product, place, ...)."""
+    from app.services.demo import PRODUCTS
+
+    rows = []
+    n = 0
+    for back in range(HISTORY_DAYS, 0, -1):
+        for k in range(5 + (back * 7) % 4):  # 5 to 8 a day
+            n += 1
+            product = HISTORY_PRODUCTS[(n + back) % len(HISTORY_PRODUCTS)]
+            title, price = PRODUCTS[product]
+            units = 2 if n % 6 == 0 else 1
+            if back <= 2:
+                status = OrderStatus.IN_TRANSIT if k % 3 else OrderStatus.DISPATCHED
+            elif back <= 4 and k % 4 == 0:
+                status = OrderStatus.IN_TRANSIT
+            elif n % 9 == 0:
+                status = OrderStatus.RETURNED
+            elif n % 13 == 0:
+                status = OrderStatus.CANCELLED
+            else:
+                status = OrderStatus.DELIVERED
+            dept, city = HISTORY_PLACES[(n * 5) % len(HISTORY_PLACES)]
+            rows.append({
+                "number": HISTORY_NUMBER + n, "status": status, "product": product,
+                "title": title, "price": price, "units": units,
+                "name": HISTORY_NAMES[n % len(HISTORY_NAMES)], "phone": f"+5730000004{n % 100:02d}",
+                "department": dept, "city": city,
+                "carrier": HISTORY_CARRIERS[n % len(HISTORY_CARRIERS)],
+                "freight": 13900 + (n * 700) % 4200,
+                "created_at": now - timedelta(days=back, hours=(k * 3 + n) % 11),
+            })
+    return rows
+
+
+async def seed_sales_history(now: datetime | None = None) -> int:
+    """Create the past orders once (idempotent). Each carries a risk assessment with its freight,
+    as the real flow leaves it, so the money figures use a known freight."""
+    from app.services.demo import DEMO_SHOPIFY_BASE, DEMO_TAG
+
+    now = now or datetime.now(UTC)
+    async with _factory()() as session:
+        first = HISTORY_FIRST
+        if (await session.execute(select(Order.id).where(Order.shopify_id == first))).first():
+            return 0
+        rows = history_orders(now)
+        for r in rows:
+            total = r["price"] * r["units"]
+            order = Order(
+                shopify_id=DEMO_SHOPIFY_BASE + r["number"], shopify_name=f"#{r['number']}",
+                status=r["status"], customer_name=r["name"], phone=r["phone"],
+                department=r["department"], city=r["city"], address1="Calle 10 # 20-30",
+                address2="Centro", quantity=r["units"], total=total,
+                carrier=None if r["status"] == OrderStatus.CANCELLED else r["carrier"],
+                raw={"tags": DEMO_TAG, "tuyos_demo": True, "line_items": [{
+                    "title": r["title"], "quantity": r["units"],
+                    "price": f"{r['price']}.00", "sku": "",
+                }]},
+                created_at=r["created_at"], updated_at=r["created_at"],
+            )
+            order.events.append(OrderEvent(
+                type="risk_assessed", source="system", created_at=r["created_at"],
+                data={"freight": r["freight"], "profit": {"freight": r["freight"]}},
+            ))
+            session.add(order)
+        await session.commit()
+        return len(rows)
 
 
 # Carrier history of the simulated Dropi account: per carrier, the delivery rate of its closed
@@ -352,6 +443,7 @@ async def _statuses() -> dict[str, str]:
         rows = await session.execute(
             select(Order.shopify_name, Order.status)
             .where(Order.shopify_id >= DEMO_SHOPIFY_BASE)
+            .where(~Order.shopify_id.between(HISTORY_FIRST, HISTORY_LAST))
             .order_by(Order.shopify_id)
         )
         return {name: status.value for name, status in rows}
@@ -365,6 +457,7 @@ async def seed(queue: JobQueue | None = None) -> dict:
     existing = await _statuses()
     if existing:
         await seed_carrier_history()
+        await seed_sales_history()
         return {"created": 0, "orders": existing}
     settings = get_settings()
     safe = _SafeQueue(queue)
@@ -406,6 +499,7 @@ async def seed(queue: JobQueue | None = None) -> dict:
         await session.commit()
     await seed_carrier_history()  # after the orders: their cities teach the departments
     result = await _statuses()
+    await seed_sales_history()  # after the count: the past orders are not part of the guion
     log.info("demo seed: %d orders", len(result))
     return {"created": len(result), "orders": result}
 

@@ -124,9 +124,10 @@ label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); font-weig
 .content { min-width: 0; padding-bottom: calc(var(--tabbar) + env(safe-area-inset-bottom)); }
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; background: var(--rail); border-top: 1px solid var(--line);
-  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
 }
-.tabbar a { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border-radius: 8px; color: var(--muted); font-size: 11px; font-weight: 500; }
+.tabbar::-webkit-scrollbar { display: none; }
+.tabbar a { flex: 1 0 64px; white-space: nowrap; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border-radius: 8px; color: var(--muted); font-size: 11px; font-weight: 500; }
 .tabbar a.on { color: var(--ink); background: var(--raised); }
 .logo {
   width: 30px; height: 30px; border-radius: 8px; background: var(--accent); color: var(--on-accent);

@@ -39,6 +39,9 @@ log = logging.getLogger(__name__)
 
 DEMO_SHOPIFY_BASE = 990_000_000_000_000
 DEMO_TAG = "tuyos-demo"
+# Past sales seeded for Métricas (#8001-#8999): demo orders, but not part of the guion or its state.
+HISTORY_FIRST = DEMO_SHOPIFY_BASE + 8001
+HISTORY_LAST = DEMO_SHOPIFY_BASE + 8999
 MIN_LIVE_NUMBER = 9101
 DEMO_SETTING_KEYS = (
     "demo_dropi", "demo_seed", "demo_board", "last_sweep", "last_status_sync",

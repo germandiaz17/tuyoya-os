@@ -639,7 +639,7 @@ async def compute(
         "period": {"from": start.isoformat(), "to": end.isoformat(),
                    "days": (end - start).days + 1},
         "sources": {
-            "meta_configured": settings.meta_configured,
+            "meta_configured": settings.meta_configured or settings.demo_mode,
             "meta_synced_at": await _setting_at(session, SYNCED_KEY),
             "dropi_synced_at": await _setting_at(session, STATUS_SYNC_SETTING),
             "orders_last_at": _iso(last_order),

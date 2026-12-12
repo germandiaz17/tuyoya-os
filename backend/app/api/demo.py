@@ -27,6 +27,8 @@ from app.queue import JobQueue, get_queue
 from app.services.demo import (
     CUSTOMERS,
     DEMO_SHOPIFY_BASE,
+    HISTORY_FIRST,
+    HISTORY_LAST,
     DemoError,
     InlineJobs,
     advance_dropi,
@@ -336,6 +338,7 @@ async def state(session: AsyncSession = Depends(get_session)) -> DemoStateOut:
             await session.execute(
                 select(Order)
                 .where(Order.shopify_id >= DEMO_SHOPIFY_BASE)
+                .where(~Order.shopify_id.between(HISTORY_FIRST, HISTORY_LAST))
                 .options(selectinload(Order.events))
                 .order_by(Order.id.desc())
                 .limit(50)

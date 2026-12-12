@@ -79,7 +79,7 @@ const LINKS = [
           }
           <router-outlet />
         </div>
-        <nav class="tabbar" aria-label="Secciones" [style.grid-template-columns]="'repeat(' + links().length + ', minmax(0, 1fr))'">
+        <nav class="tabbar" aria-label="Secciones">
           @for (l of links(); track l.path) {
             <a [routerLink]="l.path" routerLinkActive="on"><app-icon [name]="l.icon" [size]="20" />{{ l.label }}</a>
           }

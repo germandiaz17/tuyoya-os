@@ -6,6 +6,9 @@ from app.services import demo_seed
 from app.services.demo import DemoError, reset_demo
 from tests.demo_support import demo_env  # noqa: F401
 
+# The guion's 10 orders plus the two weeks of past sales for Métricas.
+ALL_ORDERS = 10 + demo_seed.HISTORY_COUNT
+
 EXPECTED = {
     "#9001": "awaiting_confirmation",
     "#9002": "needs_info",
@@ -57,14 +60,14 @@ async def test_second_call_creates_nothing(demo_env, session_factory, queue):  #
     again = await demo_seed.seed(queue)
     assert again["created"] == 0 and again["orders"] == EXPECTED
     async with session_factory() as s:
-        assert (await s.execute(select(func.count()).select_from(Order))).scalar() == 10
+        assert (await s.execute(select(func.count()).select_from(Order))).scalar() == ALL_ORDERS
 
 
 async def test_ensure_seeded_skips_when_there_are_orders(demo_env, session_factory, queue):  # noqa: F811
     assert await demo_seed.ensure_seeded(queue) is True
     assert await demo_seed.ensure_seeded(queue) is False
     async with session_factory() as s:
-        assert (await s.execute(select(func.count()).select_from(Order))).scalar() == 10
+        assert (await s.execute(select(func.count()).select_from(Order))).scalar() == ALL_ORDERS
 
 
 async def test_ensure_seeded_respects_the_flag(demo_env, monkeypatch, queue):  # noqa: F811
@@ -78,7 +81,7 @@ async def test_ensure_seeded_respects_the_flag(demo_env, monkeypatch, queue):  #
 async def test_reset_then_seed_gives_the_same_result(demo_env, session_factory, queue):  # noqa: F811
     await demo_seed.seed(queue)
     async with session_factory() as s:
-        assert await reset_demo(s) == 10
+        assert await reset_demo(s) == ALL_ORDERS
     async with session_factory() as s:
         assert (await s.execute(select(func.count()).select_from(Order))).scalar() == 0
         assert (await s.execute(select(func.count()).select_from(Message))).scalar() == 0

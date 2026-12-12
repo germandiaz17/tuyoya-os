@@ -32,8 +32,8 @@ const POLICY: Record<string, string> = {
     .rank { font: 500 12px 'Geist Mono', ui-monospace, monospace; color: var(--muted); }
     .score { display: flex; align-items: center; gap: 10px; }
     .score b { font: 500 26px 'Geist Mono', ui-monospace, monospace; letter-spacing: -0.02em; color: var(--tc, var(--ink)); min-width: 44px; }
-    .bar { flex: 1; height: 10px; border-radius: 5px; background: var(--raised); border: 1px solid var(--line); overflow: hidden; }
-    .bar i { display: block; height: 100%; background: var(--tc, var(--gray)); border-radius: 5px 0 0 5px; transition: width .3s; }
+    .sbar { flex: 1; height: 10px; border-radius: 5px; background: var(--raised); border: 1px solid var(--line); overflow: hidden; }
+    .sbar i { display: block; height: 100%; background: var(--tc, var(--gray)); border-radius: 5px 0 0 5px; transition: width .3s; }
     .verdict { font-weight: 600; }
     .mets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin: 0; }
     @media (min-width: 520px) { .mets { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -104,7 +104,7 @@ const POLICY: Record<string, string> = {
                 </div>
                 <div class="score">
                   <b>{{ num(c.score) }}</b>
-                  <div class="bar" role="img" [attr.aria-label]="'Puntaje ' + num(c.score) + ' de 100'"><i [style.width.%]="clamp(c.score)"></i></div>
+                  <div class="sbar" role="img" [attr.aria-label]="'Puntaje ' + num(c.score) + ' de 100'"><i [style.width.%]="clamp(c.score)"></i></div>
                 </div>
                 @if (c.verdict) { <span class="verdict">{{ c.verdict }}</span> }
                 <dl class="mets">

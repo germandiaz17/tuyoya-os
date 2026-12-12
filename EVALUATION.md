@@ -196,8 +196,8 @@ Todas salen de comandos; `make verify` las recalcula y falla si algún valor de 
 | Casos de prueba recolectados (`pytest --co -q`) | <!-- metric:tests_collected -->1078<!-- /metric --> |
 | Archivos de prueba del backend | <!-- metric:test_files -->56<!-- /metric --> |
 | Casos del clasificador de estados (dentro del total anterior) | <!-- metric:classifier_cases -->188<!-- /metric --> |
-| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->17042<!-- /metric --> |
-| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->11054<!-- /metric --> |
+| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->17143<!-- /metric --> |
+| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->11057<!-- /metric --> |
 | Líneas de TypeScript del frontend | <!-- metric:ts_lines -->5205<!-- /metric --> |
 | Módulos de Python no vacíos en `backend/app` | <!-- metric:py_app_modules -->63<!-- /metric --> |
 | Operaciones HTTP en OpenAPI | <!-- metric:http_operations -->53<!-- /metric --> |

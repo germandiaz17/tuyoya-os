@@ -542,9 +542,10 @@ async def cached_scores(settings: Settings | None = None) -> CarrierScores | Non
     except Exception as exc:  # noqa: BLE001 - no table / database down: choose as before
         log.debug("carrier scores unavailable: %s", exc)
         return None
-    result = None if scores.empty else scores
-    _cache = (now, result)
-    return result
+    if scores.empty:  # not cached: the first history sync must count at once
+        return None
+    _cache = (now, scores)
+    return scores
 
 
 async def compute_report(session: AsyncSession, settings: Settings, days: int = SCORE_DAYS,

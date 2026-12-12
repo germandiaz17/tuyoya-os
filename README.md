@@ -185,12 +185,15 @@ Todas salen de la demo en ejecución (modo demo, datos ficticios; el Dropi es el
 | ![Chat con el cliente](docs/img/chat.png) | **Chats**: la conversación de WhatsApp junto al pedido y el siguiente paso sugerido; **Volver a responder** cuando un mensaje quedó sin respuesta. |
 | ![Integraciones](docs/img/integraciones.png) | **Integraciones**: estado de Dropi MCP, WhatsApp, Claude, Shopify y el respaldo diario (en la demo, simulados). |
 | ![Resumen](docs/img/resumen.png) | **Resumen**: lo que requiere una decisión del dueño hoy. |
+| ![Stock](docs/img/stock.png) | **Stock**: días que quedan del stock del proveedor, fecha estimada de agotamiento, nivel y acción sugerida por producto. |
+| ![Métricas](docs/img/metricas.png) | **Métricas**: ventas totales y efectivas, ganancia real y proyectada, ROAS real frente al de Meta, CPA efectivo y de equilibrio, embudo y día a día. |
+| ![Transportadoras](docs/img/transportadoras.png) | **Transportadoras**: puntaje, entregas, devoluciones, novedades, oficina y costo por entrega de cada transportadora, y la mejor por departamento. |
 | ![Guion de la demo](docs/assets/demo-guion.png) | Menú **Demo**: el paso «TuyOS lo crea en Dropi (MCP)» con las llamadas `list_orders` y `create_order`. |
 | ![Cliente riesgoso](docs/assets/riesgo-r3.png) | El escenario «Cliente riesgoso (R3)»: el pedido queda en revisión con el motivo. |
 
 En el celular el panel funciona como app instalable (PWA):
 
-<img src="docs/img/pedidos-movil.png" alt="Pedidos en el celular" width="260">
+<img src="docs/img/pedidos-movil.png" alt="Pedidos en el celular" width="260"> <img src="docs/img/pedido-transportadora-movil.png" alt="Elección de transportadora de un pedido en el celular" width="260">
 
 ## 5. Instalación real
 

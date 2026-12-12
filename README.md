@@ -8,6 +8,8 @@
 
 Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: recibe el pedido de Shopify, lo valida, pide la confirmación al cliente por WhatsApp, lo crea (o lo encuentra) en Dropi mediante el **MCP de Dropi** y sigue el envío hasta la entrega.
 
+Repositorio: https://github.com/germandiaz17/tuyoya-os
+
 ## TL;DR (English)
 
 - **What it is:** TuyOS automates the cash-on-delivery flow of a Colombian dropshipping store: Shopify order, validation rules, WhatsApp confirmation, Dropi order, shipment tracking and customer notices, with an Angular PWA panel for the owner.

@@ -261,6 +261,8 @@ Cada una con su evidencia.
 - **Hipótesis sin confirmar.** El rechazo genérico «core rejected the request» pudo deberse a la grafía de la ciudad y del departamento. TuyOS ahora envía la grafía de Dropi (`tests/test_dropi_mcp.py::test_create_order_sends_dropis_own_city_and_department`), pero no se ha confirmado que esa fuera la causa.
 - **Una falla de R3 no bloquea.** Si la consulta de la huella falla, el pedido sigue y queda una advertencia «R3 sin verificar» (`backend/app/services/risk.py:assess`); la decisión de revisar esos pedidos es de una persona.
 - **Panel solo en español.** No hay internacionalización.
+- **La documentación de la API es pública.** `/docs` y la especificación OpenAPI quedan abiertas en producción (`backend/app/main.py:app`); muestran las rutas, no datos, y las rutas del panel exigen el token de sesión.
+- **Cancelar en TuyOS no cancela en Dropi.** El MCP no tiene herramienta para cancelar: TuyOS solo cancela pedidos que aún no se despachan (`backend/app/agent_mcp.py:cambiar_estado_pedido`, `tests/test_agent_orders.py::test_agent_cancels_before_shipping_only`); un pedido ya creado en Dropi se cancela a mano allá.
 
 ## 8. Roadmap (no implementado)
 

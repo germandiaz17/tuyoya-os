@@ -33,7 +33,7 @@ flowchart LR
 | `api` (`backend/app/main.py`) | Recibe los webhooks (Shopify, WhatsApp, Dropi), sirve la API del panel (`/api/...`), el servidor MCP de TuyOS para agentes (`/agent/<AGENT_TOKEN>/mcp`, `backend/app/agent_mcp.py`) y, en modo demo, `/api/demo/*`. Aplica las migraciones de Alembic al arrancar. |
 | `worker` (`backend/app/worker.py`, arq) | Ejecuta los trabajos encolados (validar pedido, pedir datos, enviar confirmación, recordatorios, responder al cliente) y los crons de la tabla siguiente. |
 | `web` | Panel Angular (PWA) y proxy inverso: `/api` y `/webhooks` van a la API, el resto es la aplicación. |
-| `db` / `redis` | Postgres (pedidos, eventos, mensajes, `settings`, `stock_snapshots`, `ad_spend_daily`) y cola de trabajos. |
+| `db` / `redis` | Postgres (pedidos, eventos, mensajes, `settings`, `stock_snapshots`, `ad_spend_daily`, `carrier_outcomes`) y cola de trabajos. |
 | `backup` | `pg_dump` diario en `./backups` y un archivo de estado para la tarjeta de salud. |
 | `egress` (perfil `egress`, opcional) | Proxy SOCKS por SSH a un VPS para dar una IP fija a las llamadas que usan `DROPI_PROXY`. Solo en la red interna de Compose. Ver [sección 6.3](#63-salida-con-ip-fija-egress). |
 
@@ -50,10 +50,11 @@ Crons del worker (`WorkerSettings.cron_jobs`). Las horas de `sweep_shipments` es
 | `follow_up_notices` | cada hora, minuto 20 | Reenvía a las 24 h la novedad u oficina sin respuesta y avisa al dueño a las 48 h. |
 | `sync_meta_insights` | cada hora, minuto 25 | Copia el gasto y la entrega de Meta por campaña y día a `ad_spend_daily`. Sin `META_ADS_TOKEN` no hace nada. |
 | `requeue_received` | cada 5 minutos | Vuelve a encolar los pedidos que llevan más de 5 minutos en `received` (red de seguridad si falló la cola al entrar el webhook). |
+| `sync_carrier_history` | diario, 04:10 (hora de Bogotá, 09:10 UTC) | Copia el historial de pedidos de Dropi (`list_orders`) a `carrier_outcomes`: 180 días la primera vez, 30 después. Un error de Dropi se registra y el trabajo devuelve `error`. |
 | `stock_snapshot` | cada 3 horas, minuto 45 | Lee el stock del proveedor en Dropi, lo guarda en `stock_snapshots` y avisa si un producto empeora o se recupera. |
 | `sweep_shipments` | 08:00 y 19:30 (hora de Bogotá) | Barrido de envíos detenidos y pedidos sin guía; avisa del saldo cuando el cliente de Dropi lo permite (con el MCP no hay herramienta de saldo). |
 
-`WorkerSettings` (`backend/app/worker.py:WorkerSettings`) registra <!-- metric:worker_jobs -->18<!-- /metric --> funciones y <!-- metric:cron_entries -->12<!-- /metric --> entradas de cron: son once trabajos distintos, porque `sweep_shipments` aparece dos veces (mañana y tarde). Las ocho funciones restantes se encolan bajo demanda (validar, pedir datos, enviar la confirmación, recordatorios, responder al cliente, avisos); `stock_snapshot` y `sync_meta_insights` también se encolan con los botones «Actualizar» de las páginas Stock y Métricas.
+`WorkerSettings` (`backend/app/worker.py:WorkerSettings`) registra <!-- metric:worker_jobs -->19<!-- /metric --> funciones y <!-- metric:cron_entries -->13<!-- /metric --> entradas de cron: son doce trabajos distintos, porque `sweep_shipments` aparece dos veces (mañana y tarde). Las ocho funciones restantes se encolan bajo demanda (validar, pedir datos, enviar la confirmación, recordatorios, responder al cliente, avisos); `stock_snapshot`, `sync_meta_insights` y `sync_carrier_history` también se encolan con los botones «Actualizar» de las páginas Stock, Métricas y Transportadoras.
 
 ## 2. Ciclo de estados del pedido
 
@@ -257,9 +258,9 @@ flowchart TD
 
 **Alertas de integración** (`backend/app/services/alerts.py`): si la sesión de Dropi se cae (refresco de OAuth fallido o 401), se guarda la alerta `dropi` en `settings` y se envía un push («Dropi desconectado»), como máximo cada 6 horas. `GET /api/integrations/alerts` la expone y el panel muestra un banner con «Reconectar». La alerta se limpia al reconectar, al probar la conexión con éxito o cuando una llamada vuelve a salir bien.
 
-## 6. Stock, métricas y salida con IP fija
+## 6. Stock, métricas, transportadoras y salida con IP fija
 
-Tres capacidades que no son del flujo de un pedido sino del negocio: cuánto stock queda, cuánto se gana de verdad y que la salida hacia Dropi no se caiga. Las definiciones y los umbrales (para quien evalúa) están en el [README](../README.md#6-reglas-de-negocio); aquí está cómo se arman.
+Cuatro capacidades que no son del flujo de un pedido sino del negocio: cuánto stock queda, cuánto se gana de verdad, qué transportadora entrega mejor y que la salida hacia Dropi no se caiga. Las definiciones y los umbrales (para quien evalúa) están en el [README](../README.md#6-reglas-de-negocio); aquí está cómo se arman.
 
 ### 6.1 Termómetro de stock
 
@@ -310,7 +311,32 @@ Tabla `ad_spend_daily` (`backend/app/models.py:AdSpendDaily`, migración `0007_a
 
 Filas de `settings` que usa este módulo: `campaign_products` (asignaciones manuales), `meta_synced_at`, `last_status_sync` (última sincronización de Dropi) y `stock_levels` (el último nivel avisado por producto).
 
-### 6.3 Salida con IP fija (egress)
+### 6.3 Estudio y elección de transportadoras
+
+```mermaid
+flowchart LR
+    CR["Cron sync_carrier_history 04:10"] --> SY["carriers.sync_history"]
+    SY -->|"list_orders (ventanas de 90 días, start)"| DM["MCP de Dropi"]
+    SY --> CO[("carrier_outcomes")]
+    TU[("orders + eventos")] -->|"novedad, oficina, flete, departamento"| SY
+    CO --> SC["build_scores (cerrados por ciudad, depto., país)"]
+    SC --> CS["cached_scores (10 min)"]
+    CS --> PC["risk.pick_carrier -> rank_quotes"]
+    QS["quote_shipping"] --> PC
+    PC --> EV["evento carrier_choice + R7 con la p de la transportadora"]
+    CO --> RP["GET /api/carriers"]
+```
+
+- **Datos** (`backend/app/models.py:CarrierOutcome`, migración `0008_carrier_outcomes.py`): una fila por pedido de Dropi (`dropi_order_id` es la clave) con la transportadora y la ciudad normalizadas (`carriers.normalize_carrier`, `carriers.normalize_place`: una sola función para todo), `department` (del pedido de TuyOS con el mismo id de Dropi, o de otro pedido de TuyOS de la misma ciudad; si no, nulo), `status_bucket` (entregado, devuelto, en camino, cancelado u otro, con `dropi_status.classify`), `had_novelty`, `went_to_office`, `freight`, `closed_at`, `source` (`dropi` o `tuyos`) y `updated_at`. La sincronización es un upsert, así que repetirla no cambia nada; una bandera de novedad u oficina, una vez vista, se queda.
+- **Lectura de Dropi:** solo por el MCP (`McpDropi.order_history`): `list_orders` con `from`/`until` en ventanas de 89 días y páginas de 100 (`result_number`, `start`). Un error de herramienta nunca se lee como «sin pedidos».
+- **Elección** (`backend/app/services/carriers.py:rank_quotes`, pura): p suavizada de cada cotización para la ciudad y el departamento del pedido (ciudad → departamento → país → `DEFAULT_DELIVERY_PROBABILITY`, con `CARRIER_PRIOR_STRENGTH`), valor esperado y orden según `CARRIER_POLICY`. `risk.pick_carrier` mantiene su firma: sin `scores` (sin historial, o no se pudieron leer) elige la más barata como siempre. La recogida en oficina manda primero. Tanto `assess` como `choose_carrier` (despacho) dejan el evento `carrier_choice` (política, elegida, más barata, cotizaciones con p, nivel, muestra, valor esperado y el motivo en español); el detalle del pedido lo expone como `carrier_choice`.
+- **Semáforo:** si el comprador no tiene huella usable, R7 usa la p suavizada de la transportadora elegida en vez de `DEFAULT_DELIVERY_PROBABILITY` (`profit.p_source = "transportadora"`).
+- **API** (`backend/app/api/carriers.py`): `GET /api/carriers?days=180` (ranking y mejor por departamento), `GET /api/carriers/suggest?city&department&total&products` (cotiza por el MCP y ordena: simulador) y `POST /api/carriers/sync` (encola `sync_carrier_history`, uno por minuto). Herramienta de agente `ver_transportadoras`.
+- **Demo:** `demo_seed.seed_carrier_history` pone ~290 pedidos antiguos en la cuenta de Dropi simulada (4 transportadoras con tasas distintas por ciudad y una con 3 pedidos) y los lee con la sincronización real.
+
+Tabla `carrier_outcomes`: `dropi_order_id` (PK), `carrier`, `city`, `department`, `status_bucket`, `dropi_status`, `created_at`, `closed_at`, `had_novelty`, `went_to_office`, `freight`, `source`, `updated_at`; índices por transportadora y por fecha. Fila de `settings`: `carrier_synced_at`.
+
+### 6.4 Salida con IP fija (egress)
 
 Dropi puede exigir que las llamadas salgan de una IP conocida. El servicio `egress` (perfil de Compose, opcional) es un proxy SOCKS en el puerto 1080 que sale por un túnel SSH a un VPS, y las llamadas que usan `DROPI_PROXY` (el cliente heredado de la API de Integraciones y sus comandos de línea) pasan por él. El MCP de Dropi se conecta directo. El puerto no se publica en la máquina.
 

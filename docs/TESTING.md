@@ -4,7 +4,7 @@ Este documento explica cómo correr las pruebas del backend, con qué dobles cor
 
 ## Resumen
 
-- <!-- metric:tests_collected -->995<!-- /metric --> casos recolectados en <!-- metric:test_files -->55<!-- /metric --> archivos de `backend/tests/`.
+- <!-- metric:tests_collected -->1078<!-- /metric --> casos recolectados en <!-- metric:test_files -->56<!-- /metric --> archivos de `backend/tests/`.
 - <!-- metric:classifier_cases -->188<!-- /metric --> de esos casos son un solo test parametrizado (`tests/test_dropi_status.py::test_every_dropi_status_is_classified_or_informational`): uno por cada línea del fixture `backend/tests/fixtures/dropi_statuses.txt`, que son los textos de estado reales de Dropi. No son 188 escenarios distintos: es una sola comprobación repetida sobre cada texto.
 - Los tests no usan red ni secretos. La base es SQLite en memoria; en producción es Postgres.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> archivos de prueba. El frontend solo se comprueba compilando (`make build`).
@@ -69,6 +69,7 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 | `tests/test_board.py` | 5 | Tablero de tareas y servidor MCP de agentes: flujo con puerta de aprobación, nombre obligatorio, endpoint oculto sin token. |
 | `tests/test_backup_health.py` | 6 | Respaldo diario: verde si el último respaldo salió bien hace menos de 26 h, amarillo sin respaldos o viejo, rojo si falló o tiene más de 50 h; alerta con clave propia. |
 | `tests/test_carrier_trace.py` | 3 | La cotización con que se elige la transportadora al despachar queda en el historial MCP (éxito y error) y no se repiten trazas idénticas. |
+| `tests/test_carriers.py` | 80 | Estudio de transportadoras: normalización de nombres y lugares, encogimiento beta con números calculados a mano, caída ciudad → departamento → país → referencia, una muestra pequeña que no le gana a una grande, políticas `entrega`, `ganancia` y `barata`, ventana de empate, nunca valor esperado negativo si otra lo tiene positivo, transportadora desconocida, reglas de oficina, `pick_carrier` sin historial igual que antes, evento `carrier_choice`, p de la transportadora en R7, métricas por transportadora, sincronización (upsert, ventanas, vínculo con pedidos de TuyOS, error sin escribir), paginación del MCP, trabajo del worker, API, herramienta de agente y semilla de la demo. |
 | `tests/test_city_check.py` | 7 | Ciudad que Dropi no reconoce: se pide el municipio al cliente en vez de confirmar; otra ortografía no bloquea; Dropi caído es solo advertencia; limpieza de "Cali Valle" o "Bogotá D.C." antes de buscar. |
 | `tests/test_conversations.py` | 7 | Bandeja de chats: orden por último mensaje, hilo, ventana de 24 horas, envío y fallo (502). |
 | `tests/test_demo_api.py` | 14 | API de demo: 404 fuera de demo, login, validaciones, reinicio con y sin pedidos reales, integraciones simuladas e híbridas. |
@@ -93,7 +94,7 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 | `tests/test_mcp_oauth_keepalive.py` | 2 | Durabilidad de la sesión de Dropi: errores transitorios no la desconectan y el margen de renovación es de 10 minutos. |
 | `tests/test_notices.py` | 4 | Catálogo y envío manual de avisos de novedad. |
 | `tests/test_novelty.py` | 53 | Novedades de entrega: clasificar la respuesta del cliente, acción siguiente, texto de caso CAS, duplicados, API y agentes. |
-| `tests/test_openapi_docs.py` | 54 | Cada operación de la API tiene resumen y descripción, y `docs/openapi.json` coincide con la especificación generada. |
+| `tests/test_openapi_docs.py` | 57 | Cada operación de la API tiene resumen y descripción, y `docs/openapi.json` coincide con la especificación generada. |
 | `tests/test_order_actions.py` | 7 | Acciones del dueño: resumen, confirmar (también desde excepción), cancelar, reenviar confirmación, retiro en oficina. |
 | `tests/test_order_trace.py` | 2 | Historial MCP: el detalle del pedido trae cada llamada a Dropi con sus datos. |
 | `tests/test_product_variations.py` | 5 | Productos con variaciones: el SKU como variación, el total pagado, producto desconocido. |
@@ -122,6 +123,7 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 - **Despacho y anti-duplicados:** vincular o crear, la búsqueda fallida nunca crea, reintentos con espera, rechazo, sesión caída (`tests/test_dispatch_mcp.py`, `tests/test_risk_dispatch.py`, `tests/test_dropi_sync.py`).
 - **Riesgo:** R4 con tope y factor configurables, R3 por probabilidad de devolución, sin cobertura, error de cotización o de huella con advertencia (`tests/test_risk_dispatch.py`).
 - **Cliente MCP de Dropi:** parser TOON (incluidas las listas de objetos de `list_products`), `structuredContent`, ciudades, cotización, errores tipados (`tests/test_dropi_mcp.py`, `tests/test_mcp_errors.py`, `tests/test_stock.py`).
+- **Transportadoras:** encogimiento a mano, política y empates, sincronización idempotente, paginación del MCP, API y demo (`tests/test_carriers.py`).
 - **Termómetro de stock:** caída del stock sin reposiciones, niveles, ventas propias y pedidos pendientes, variaciones, fecha de agotamiento, avisos una sola vez, API y trabajo del worker (`tests/test_stock.py`).
 - **Métricas y Meta:** cliente de Meta con transporte falso (paginación, acciones de compra, el token nunca en errores ni en registros), cada estado del pedido en un grupo, división de pedidos mixtos, ganancia real y proyectada calculadas a mano, cohorte por fecha de Bogotá, asignación de campañas, salud y alerta de Meta, herramienta de agente (`tests/test_meta_ads.py`, `tests/test_metrics.py`).
 - **Estados de Dropi:** clasificador, normalización, sincronización, avisos (`tests/test_dropi_status.py`, `tests/test_dropi_sync.py`, `tests/test_shipments.py`, `tests/test_sweep.py`).

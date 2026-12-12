@@ -4,7 +4,7 @@
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Angular](https://img.shields.io/badge/frontend-Angular-dd0031)
-![Tests](https://img.shields.io/badge/tests-995%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1078%20passing-brightgreen)
 
 Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: recibe el pedido de Shopify, lo valida, pide la confirmación al cliente por WhatsApp, lo crea (o lo encuentra) en Dropi mediante el **MCP de Dropi** y sigue el envío hasta la entrega.
 
@@ -17,7 +17,7 @@ Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: re
 - **Stock thermometer:** every 3 h it reads the supplier's stock through `list_products` and shows days of coverage per product (and per variation), the run-out date, a level (Sano, Atento, Riesgo, Crítico, Agotado) and a push alert when it gets worse. Stock in dropshipping belongs to the supplier and is shared with every seller, so "% of initial stock" would mislead. See [section 6](#6-reglas-de-negocio).
 - **Métricas (command center):** joins Shopify sales, Dropi outcomes (delivered, returned, in transit) and Meta Marketing API spend (hourly, read-only `ads_read` token) into real profit, effective CPA and a scale / keep / review verdict per product, next to Meta's own numbers. See [section 6](#6-reglas-de-negocio).
 - **Robust egress:** the SOCKS proxy that gives Dropi calls a fixed IP (through a VPS) reconnects forever with backoff, after a real incident where it crash-looped after a reboot without network. See [section 9](#9-errores-de-dropi-y-caída-de-la-sesión).
-- **Tests:** <!-- metric:tests_collected -->995<!-- /metric --> backend cases (<!-- metric:classifier_cases -->188<!-- /metric --> of them walk every real Dropi status text), no network or secrets needed. <!-- metric:frontend_spec_files -->0<!-- /metric --> frontend tests. The PWA is installable with Web Push but has no offline cache.
+- **Tests:** <!-- metric:tests_collected -->1078<!-- /metric --> backend cases (<!-- metric:classifier_cases -->188<!-- /metric --> of them walk every real Dropi status text), no network or secrets needed. <!-- metric:frontend_spec_files -->0<!-- /metric --> frontend tests. The PWA is installable with Web Push but has no offline cache.
 - **What is still missing from the MCP:** confirming an order, solving novelties, opening support cases, structured novelty data, descriptive errors, a wallet/movements tool (real freight charged per order) and a stock-history tool. See [section 10](#10-herramientas-que-le-faltan-al-mcp-de-dropi).
 - The code and identifiers are in English; the panel and the customer messages are in Spanish (Colombia).
 
@@ -29,11 +29,11 @@ Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: re
 
 - **Qué es:** un centro de operaciones para tiendas de dropshipping contraentrega en Colombia. Recibe el pedido de Shopify, lo valida, pide la confirmación por WhatsApp, lo crea (o encuentra) en Dropi y sigue el envío hasta la entrega.
 - **Uso del MCP de Dropi:** <!-- metric:dropi_tools_production -->9<!-- /metric --> herramientas en el flujo de producción, con OAuth 2.1 (PKCE) y una traza `tool_call` en el historial del pedido para el despacho, la lectura de estados y el asistente.
-- **Semáforo de rentabilidad:** cada pedido se evalúa (perfil del comprador, flete más barato entre transportadoras, costo del producto) y queda verde (pasa solo), amarillo (necesita al asistente o una persona) o rojo (no conviene despachar). Se ve en cada pedido y se filtra en todas las tablas; todos los pedidos reciben mensaje igual.
+- **Semáforo de rentabilidad:** cada pedido se evalúa (perfil del comprador, flete de la transportadora elegida, costo del producto) y queda verde (pasa solo), amarillo (necesita al asistente o una persona) o rojo (no conviene despachar). Se ve en cada pedido y se filtra en todas las tablas; todos los pedidos reciben mensaje igual.
 - **Protege el margen:** revisa el riesgo de devolución (R3, R4 y R6, con datos de Dropi) para decidir si se despacha, sin dejar de escribirle al cliente, y busca el pedido en Dropi antes de crearlo, porque la app de Shopify puede haberlo subido ya.
 - **Termómetro de stock:** cuántos días de operación quedan con el stock del proveedor en Dropi, por producto y por variación, con fecha de agotamiento y aviso al celular cuando empeora, para pausar la campaña a tiempo.
 - **Métricas:** ventas (Shopify), resultado (Dropi) y gasto (Meta) en un solo lugar: ganancia real y proyectada, CPA efectivo y un veredicto por producto (escalar, mantener, revisar).
-- **Verificable:** <!-- metric:tests_collected -->995<!-- /metric --> casos de prueba del backend sin red ni secretos, una demo completa en dos comandos y documentos cuyas rutas, símbolos y números se comprueban con un script.
+- **Verificable:** <!-- metric:tests_collected -->1078<!-- /metric --> casos de prueba del backend sin red ni secretos, una demo completa en dos comandos y documentos cuyas rutas, símbolos y números se comprueban con un script.
 - **Límites declarados:** sin tests de frontend, PWA sin caché offline, confirmar en Dropi y resolver novedades siguen siendo pasos manuales (el MCP no tiene esas herramientas), y el flete de las métricas es la cotización, no el cobro de la wallet de Dropi (el MCP no tiene herramienta de wallet). Detalle en [EVALUATION.md](EVALUATION.md#7-limitaciones).
 
 ## Por qué es técnicamente difícil
@@ -67,7 +67,8 @@ TuyOS automatiza ese camino y protege el margen:
 - **Se vigila a sí mismo:** el estado de Dropi, WhatsApp, Claude, Shopify, Meta Ads y el respaldo diario de la base se ve en verde, amarillo o rojo, con alerta al celular cuando algo cae (por ejemplo, la API de Claude sin crédito o el gasto de Meta sin sincronizar).
 - **Mide el stock del proveedor (página Stock):** en dropshipping el stock es del proveedor y lo comparten todos los vendedores, así que un porcentaje del stock inicial no dice nada. Cada 3 horas TuyOS lee el stock en Dropi (`list_products` con `get_stock`), lo guarda y calcula los **días de cobertura**: (stock − unidades de tus pedidos que aún no están en Dropi) ÷ la mayor entre lo que baja el stock del proveedor por día (sin contar reposiciones) y lo que vendes tú por día. Cada producto, y cada variación de los productos con tallas o colores, queda en Sano, Atento, Riesgo, Crítico o Agotado, con la fecha estimada de agotamiento (hora de Bogotá) y la acción sugerida; si empeora a riesgo o peor, o si se recupera, llega un aviso al teléfono para pausar la campaña de Meta a tiempo. También hay una tarjeta en **Hoy**.
 - **Muestra el negocio real (página Métricas):** cruza las ventas de Shopify, el resultado de Dropi (entregados, devoluciones, en camino) y el gasto de Meta (API de Marketing, cada hora, token de solo lectura) para decir, por producto y en total, cuánto se ganó de verdad, cuánto cuesta cada pedido entregado y si conviene escalar, mantener o revisar la campaña. Junto a eso están las métricas propias de Meta (CPM, CTR, CPC, frecuencia, CPA y ROAS de Meta) para compararlas con las reales. Tarjeta en **Hoy**.
-- Expone un servidor MCP propio para que agentes de IA consulten y operen TuyOS, incluido el stock (`ver_stock`) y las métricas (`ver_metricas`).
+- **Estudia las transportadoras (página Transportadoras):** cada día (04:10, hora de Bogotá) TuyOS lee de Dropi el historial de pedidos (`list_orders`, ventanas de 90 días) y lo guarda en `carrier_outcomes`. Con eso calcula, por transportadora, entregas, devoluciones, novedades, recuperación de novedades, oficina, días y flete, y una **probabilidad de entrega suavizada** (pocos envíos pesan poco: 2 de 2 no le gana a 80 de 100) por ciudad, departamento y país. Al elegir la transportadora de un pedido se usa la de mayor probabilidad de entrega (política `CARRIER_POLICY`), no la más barata, y el pedido guarda el motivo en español.
+- Expone un servidor MCP propio para que agentes de IA consulten y operen TuyOS, incluido el stock (`ver_stock`), las métricas (`ver_metricas`) y las transportadoras (`ver_transportadoras`).
 
 ## 2. Arquitectura
 
@@ -99,6 +100,7 @@ Trabajos programados del worker (la tabla completa, con horarios, está en [docs
 | `sync_statuses` | cada 15 minutos | Copia el estado de Dropi de cada pedido abierto (`get_order`). |
 | `stock_snapshot` | cada 3 horas | Lee el stock del proveedor (`list_products` con `get_stock`), lo guarda en `stock_snapshots` y avisa si un producto empeora o se recupera. |
 | `sync_meta_insights` | cada hora | Copia el gasto y la entrega de Meta por campaña y día a `ad_spend_daily`. |
+| `sync_carrier_history` | diario, 04:10 (Bogotá) | Copia el historial de pedidos de Dropi (`list_orders`, ventanas de 90 días) a `carrier_outcomes` para el estudio de transportadoras. La primera vez lee 180 días; después, 30. |
 | `requeue_received` | cada 5 minutos | Vuelve a encolar pedidos atascados en `received`. |
 | `sweep_shipments` | 08:00 y 19:30 (Bogotá) | Barrido de envíos detenidos y pedidos sin guía. |
 | `check_health` | cada 10 minutos | Salud de Dropi, WhatsApp, Claude, Shopify, Meta Ads y respaldo, con alerta al celular. |
@@ -244,6 +246,7 @@ Se evalúan al enviar la confirmación, pero solo deciden el despacho: el client
 | **R4** | Bloquea si la pérdida en caso de devolución (flete más barato × `RETURN_LOSS_FACTOR`) supera `MAX_RETURN_LOSS`, o si ninguna transportadora cubre el destino. | `risk.py` |
 | **R6** | Flete alto (más de `HIGH_FREIGHT`) con un comprador que entrega menos de `HIGH_FREIGHT_MIN_DELIVERY` %: espera revisión. | `risk.py` |
 | **R7** | Ganancia esperada negativa (probabilidad de entrega × margen − probabilidad de devolución × pérdida): rojo. Si es positiva pero no supera el flete, amarillo. | `risk.py` |
+| **Transportadora** | Elige la de mayor probabilidad de entrega suavizada para la ciudad (ciudad → departamento → país → `DEFAULT_DELIVERY_PROBABILITY`), con `CARRIER_POLICY`: `entrega` (por defecto; empates dentro de `CARRIER_P_TIE` puntos van a la mayor ganancia esperada y luego a la más barata, y nunca una de ganancia esperada negativa si otra la tiene positiva), `ganancia` o `barata`. La recogida en oficina manda primero. Sin historial es la más barata. La probabilidad suavizada de la elegida reemplaza a `DEFAULT_DELIVERY_PROBABILITY` en R7 cuando el comprador no tiene huella. | `app/services/carriers.py`, `risk.py` |
 | **R12** | Los pedidos con etiquetas de prueba (`TEST_ORDER_TAGS`) nunca llegan a Dropi. | `app/services/orders.py` |
 
 Un **error del MCP al cotizar no es "sin cobertura"**: R4 no bloquea y deja una advertencia (`risk_warning`) en el historial del pedido; R3 sigue activa. Solo "ninguna transportadora cubre el destino" bloquea. Igual con R3: si la consulta de la huella falla, el pedido sigue y queda la advertencia «R3 sin verificar»; un comprador sin historial no genera advertencia (`backend/app/services/risk.py:assess`, `tests/test_risk_dispatch.py::test_fingerprint_failure_leaves_an_r3_warning`).
@@ -267,6 +270,16 @@ Para cada producto (y cada variación vendida en los últimos 30 días, si el pr
 | Sano | Lo demás | Puedes escalar |
 
 Un producto variable toma el peor nivel entre el suyo y el de sus variaciones vendidas recientemente. El aviso al teléfono sale solo cuando el nivel cambia: al empeorar a Riesgo, Crítico o Agotado, y al recuperarse a Sano o Atento; el mismo nivel no avisa dos veces (`tests/test_stock.py::test_level_thresholds`, `tests/test_stock.py::test_notify_once_on_worsening_and_once_on_recovery`).
+
+### Definiciones del estudio de transportadoras
+
+Las calcula `backend/app/services/carriers.py`; la API es `GET /api/carriers` (ranking y mejor por departamento), `GET /api/carriers/suggest` (simulador con cotización real) y `POST /api/carriers/sync`.
+
+- **Entregados / devueltos:** el estado de Dropi se clasifica con `dropi_status.classify`; devolución en tránsito cuenta como devuelto. Solo los pedidos cerrados (entregados + devueltos) cuentan para la probabilidad.
+- **Probabilidad suavizada:** p = (entregados + k × p del nivel superior) ÷ (cerrados + k), con k = `CARRIER_PRIOR_STRENGTH` (8). El nivel de la ciudad se encoge al del departamento, éste al nacional y éste a `DEFAULT_DELIVERY_PROBABILITY`. Ejemplo con k = 8 y referencia 70 %: 2 de 2 da 76 % y 80 de 100 da 79,3 %.
+- **Valor esperado de una cotización** = p × (total − costo del producto − flete) − (1 − p) × flete × `RETURN_LOSS_FACTOR`.
+- **Novedades, oficina y días:** salen de los eventos del pedido en TuyOS cuando existe, y del estado actual de Dropi si no (los pedidos de antes de TuyOS no traen rastro); `novedad %` = con novedad ÷ enviados; `recuperación` = entregados entre los cerrados con novedad.
+- **Confianza:** alta con 30 o más cerrados, media de 10 a 29, baja con menos de 10.
 
 ### Definiciones de las métricas
 
@@ -326,7 +339,7 @@ cd backend && python -m venv .venv && . .venv/bin/activate && pip install -e ".[
 cd frontend && npm ci && npx ng build
 ```
 
-Las pruebas del backend (<!-- metric:tests_collected -->995<!-- /metric --> casos, <!-- metric:classifier_cases -->188<!-- /metric --> de ellos del clasificador de estados) corren sin red ni secretos: base SQLite en memoria y un conector MCP falso. El frontend no tiene pruebas automáticas (<!-- metric:frontend_spec_files -->0<!-- /metric -->); solo se comprueba que compila. Detalle en [docs/TESTING.md](docs/TESTING.md).
+Las pruebas del backend (<!-- metric:tests_collected -->1078<!-- /metric --> casos, <!-- metric:classifier_cases -->188<!-- /metric --> de ellos del clasificador de estados) corren sin red ni secretos: base SQLite en memoria y un conector MCP falso. El frontend no tiene pruebas automáticas (<!-- metric:frontend_spec_files -->0<!-- /metric -->); solo se comprueba que compila. Detalle en [docs/TESTING.md](docs/TESTING.md).
 
 ## 9. Errores de Dropi y caída de la sesión
 

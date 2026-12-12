@@ -39,6 +39,7 @@ interface Step { title: string; when: string; bad: boolean; }
   selector: 'app-orders',
   imports: [DatePipe, FormsModule, Icon, ToolTrace, TrafficDot, TrafficFilter],
   styles: [`
+    .cc-tbl { min-width: 480px; } .cc-tbl tbody tr { cursor: default; } .cc-tbl tr.pick td { background: var(--green-bg); font-weight: 600; }
     :host { display: block; }
     .workspace { min-height: 100vh; }
     .head { display: flex; align-items: baseline; gap: 8px; }
@@ -277,6 +278,33 @@ interface Step { title: string; when: string; bad: boolean; }
                   </div>
                 </div>
               </section>
+
+              @if (d.carrier_choice; as cc) {
+                <section class="card" aria-label="Transportadora elegida">
+                  <h3 class="section-label">Transportadora</h3>
+                  <p><b>{{ cc.chosen }}</b>@if (cc.cheapest && cc.cheapest !== cc.chosen) { <small class="sub"> · la más barata era {{ cc.cheapest }}</small> }</p>
+                  <p class="note">{{ cc.reason }}</p>
+                  @if (cc.quotes.length) {
+                    <div class="tbl-wrap">
+                      <table class="tbl cc-tbl">
+                        <thead><tr><th>Transportadora</th><th class="num">Costo</th><th class="num">Prob. entrega</th><th>Nivel</th><th class="num">Valor esperado</th><th>Elegida</th></tr></thead>
+                        <tbody>
+                          @for (q of cc.quotes; track q.carrier) {
+                            <tr [class.pick]="q.chosen">
+                              <td>{{ q.carrier }}</td>
+                              <td class="num">{{ q.cost == null ? '—' : money(q.cost) }}</td>
+                              <td class="num">{{ q.p == null ? '—' : q.p.toLocaleString('es-CO', { maximumFractionDigits: 0 }) + ' %' }}</td>
+                              <td>{{ q.level }}</td>
+                              <td class="num">{{ q.expected_value == null ? '—' : money(q.expected_value) }}</td>
+                              <td>{{ q.chosen ? '✓' : '' }}</td>
+                            </tr>
+                          }
+                        </tbody>
+                      </table>
+                    </div>
+                  }
+                </section>
+              }
 
               @if (preDispatch(d.status)) {
                 <section class="card">

@@ -473,6 +473,16 @@ async def ver_metricas(desde: str = "", hasta: str = "") -> dict[str, Any]:
         return await metrics.compute(session, get_settings(), start, end)
 
 
+@mcp.tool(description="Estudio de transportadoras (solo lectura): ranking por probabilidad de entrega "
+          "real (suavizada), devoluciones, novedades, oficina, días y flete, con un veredicto por "
+          "transportadora, la mejor por departamento y la política de elección vigente.")
+async def ver_transportadoras() -> dict[str, Any]:
+    from app.services import carriers
+
+    async with SessionLocal() as session:
+        return await carriers.compute_report(session, get_settings())
+
+
 @mcp.tool(description="Lista los productos con su etapa y datos.")
 async def listar_productos() -> list[dict[str, Any]]:
     async with SessionLocal() as session:

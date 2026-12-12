@@ -134,6 +134,15 @@ class Order(Base):
         return self.traffic_info.expected_profit
 
     @property
+    def carrier_choice(self) -> dict[str, Any] | None:
+        """The last `carrier_choice` event (why this carrier); None when none was recorded or
+        the events are not loaded."""
+        if "events" in sa_inspect(self).unloaded:
+            return None
+        found = [e for e in self.events if e.type == "carrier_choice"]
+        return dict(found[-1].data) if found else None
+
+    @property
     def novelty_action(self) -> dict[str, Any] | None:
         """Next step for an incident (None unless INCIDENT with events loaded)."""
         if self.status != OrderStatus.INCIDENT or "events" in sa_inspect(self).unloaded:
@@ -348,3 +357,33 @@ class AdSpendDaily(Base):
     meta_purchases: Mapped[int] = mapped_column(Integer, default=0)
     meta_purchase_value: Mapped[int] = mapped_column(Integer, default=0)  # COP
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CarrierOutcome(Base):
+    """What happened to one Dropi order, per carrier: the history the carrier study reads.
+
+    One row per Dropi order (`dropi_order_id`, upserted by `sync_carrier_history`). `carrier` and
+    `city` are normalized (see `app.services.carriers`); `department` is null until a TuyOS order
+    or another order of the same city tells it. `status_bucket` is delivered | returned |
+    in_flight | cancelled | other. `source` is "dropi" (Dropi's list) or "tuyos" (our order only).
+    """
+
+    __tablename__ = "carrier_outcomes"
+    __table_args__ = (
+        Index("ix_carrier_outcomes_carrier", "carrier"),
+        Index("ix_carrier_outcomes_created", "created_at"),
+    )
+
+    dropi_order_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    carrier: Mapped[str] = mapped_column(String(64))
+    city: Mapped[str] = mapped_column(String(120), default="")
+    department: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    status_bucket: Mapped[str] = mapped_column(String(16), default="other")
+    dropi_status: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    had_novelty: Mapped[bool] = mapped_column(Boolean, default=False)
+    went_to_office: Mapped[bool] = mapped_column(Boolean, default=False)
+    freight: Mapped[int | None] = mapped_column(Integer, nullable=True)  # COP
+    source: Mapped[str] = mapped_column(String(8), default="dropi")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

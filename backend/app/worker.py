@@ -4,15 +4,17 @@ Pipeline: a new order is validated (R1, R2, R5) and ends as validated / needs_in
 Validated orders get the risk rules (R4, R3) and the WhatsApp confirmation template (respecting
 quiet hours); orders missing data get a request for it; customer replies are read by the chat
 assistant. Confirmed orders are linked or created in Dropi by `dispatch_confirmed`.
-Jobs (WorkerSettings.functions, 18): process_new_order, revalidate_order, revalidate_waiting,
+Jobs (WorkerSettings.functions, 19): process_new_order, revalidate_order, revalidate_waiting,
 send_confirmation, send_missing_info, remind_confirmation, answer_customer, send_ack,
 sweep_shipments, push_attention, dispatch_confirmed, send_auto_notice, sync_statuses,
-dropi_keepalive, follow_up_notices, check_health, stock_snapshot, sync_meta_insights.
-Crons (12 entries): sweep_shipments at 08:00 and 19:30 Bogotá, push_attention and
+dropi_keepalive, follow_up_notices, check_health, stock_snapshot, sync_meta_insights,
+sync_carrier_history.
+Crons (13 entries): sweep_shipments at 08:00 and 19:30 Bogotá, push_attention and
 dispatch_confirmed every minute, sync_statuses every 15 minutes, dropi_keepalive every 5
 minutes, revalidate_waiting hourly at minute 5, follow_up_notices hourly at minute 20, check_health
 every 10 minutes, stock_snapshot every 3 hours at minute 45, sync_meta_insights hourly at minute 25,
-requeue_received every 5 minutes (orders stuck in RECEIVED).
+requeue_received every 5 minutes (orders stuck in RECEIVED), sync_carrier_history daily at 04:10
+Bogotá (09:10 UTC).
 Invariants:
 - `list_orders` runs before every `create_order`: an existing Dropi order is linked, not created.
 - If Dropi cannot be asked (or errors), nothing is created and the next minute tries again.
@@ -777,6 +779,28 @@ async def sync_meta_insights(ctx: dict) -> str:
     return "ok"
 
 
+async def sync_carrier_history(ctx: dict) -> str:
+    """Daily at 04:10 Bogotá (and on demand): copy Dropi's order history (carrier, city, status)
+    into `carrier_outcomes` for the carrier study. Dropi is read only through the MCP. A Dropi
+    error is logged and the job returns "error": it never raises past the job."""
+    from app.services import carriers
+
+    dropi = get_dropi()
+    if not dropi.configured:
+        return "not_configured"
+    settings = get_settings()
+    async with SessionLocal() as session:
+        try:
+            rows = await carriers.sync_history(session, dropi, settings)
+        except Exception as exc:  # noqa: BLE001 - Dropi down must not retry-storm the worker
+            await session.rollback()
+            log.warning("sync_carrier_history: %s", safe_error(exc))
+            return "error"
+    carriers.reset_cache()
+    log.info("sync_carrier_history: %s rows", rows)
+    return "ok"
+
+
 async def sync_statuses(ctx: dict) -> str:
     """Every 15 minutes: copy Dropi's status of every open order into TuyOS."""
     dropi = get_dropi()
@@ -1244,6 +1268,7 @@ class WorkerSettings:
         check_health,
         stock_snapshot,
         sync_meta_insights,
+        sync_carrier_history,
     ]
     # 08:00 and 19:30 Bogotá (UTC-5, no daylight saving) = 13:00 and 00:30 UTC.
     cron_jobs = [
@@ -1261,6 +1286,8 @@ class WorkerSettings:
         cron(sync_meta_insights, name="sync_meta_insights", minute=25, second=45),
         cron(stock_snapshot, name="stock_snapshot", hour={0, 3, 6, 9, 12, 15, 18, 21}, minute=45,
              second=15),
+        # 04:10 Bogotá (UTC-5) = 09:10 UTC
+        cron(sync_carrier_history, name="sync_carrier_history", hour=9, minute=10, second=20),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     max_tries = 5

@@ -13,6 +13,7 @@ Tests: tests/test_dropi_mcp.py, tests/test_demo_dropi.py, tests/test_dropi_http.
 """
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Protocol
 
 from app.services.dropi_errors import (  # noqa: F401  (re-exports)
@@ -150,6 +151,12 @@ class DropiClient(Protocol):
         """Create the order in Dropi. Callers must look with `find_orders` first."""
         ...
 
+    async def order_history(self, since: date, until: date) -> list[dict]:
+        """Raw Dropi order rows (order_id, status, shipping_company, city, created_at...) created
+        between the two dates, any number of days (read in windows of at most 90, paginated).
+        For the carrier study. Raises DropiError on failure."""
+        ...
+
     async def find_orders(self, phone: str, name: str = "", days: int = 10) -> list[DropiOrder]:
         """Recent Dropi orders of this customer (Shopify uploads orders to Dropi on its own)."""
         ...
@@ -184,6 +191,9 @@ class NullDropi:
         raise RuntimeError("Dropi is not configured")
 
     async def find_orders(self, phone: str, name: str = "", days: int = 10) -> list[DropiOrder]:
+        return []
+
+    async def order_history(self, since: date, until: date) -> list[dict]:
         return []
 
 

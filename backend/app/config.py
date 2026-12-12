@@ -4,7 +4,7 @@ Why: every secret and threshold lives in the environment, never in code.
 Sections (in field order): database and Redis, panel login, Shopify, test-order tags (R12),
 WhatsApp Cloud API and templates, agent token, quiet hours, R1/R5 zones, reminders, shipment
 sweeps, Web Push, Dropi rules R3/R4, Dropi (MCP, legacy API, product map), stock thermometer,
-Meta Ads and metrics, assistant, demo.
+Meta Ads and metrics, carrier choice, assistant, demo.
 Invariants:
 - Defaults are safe: an empty secret leaves that integration off (panel locked, agent endpoint 404).
 - With DEMO_MODE=true `_demo_defaults` fills only what the .env left unset: admin password
@@ -168,6 +168,14 @@ class Settings(BaseSettings):
         '{"candela": ["candela", "crema"], "polo": ["polo"], "kit figura": ["figura", "kit"], '
         '"bloom": ["bloom"], "olla freidora": ["olla", "freidora"]}'
     )
+    # Carrier choice (carrier study): "entrega" = the carrier with the best smoothed delivery
+    # probability (ties within `carrier_p_tie` points go to the better expected profit, then the
+    # cheaper); "ganancia" = best expected profit; "barata" = always the cheapest (old behavior).
+    # `carrier_prior_strength` = how many "virtual" orders at DEFAULT_DELIVERY_PROBABILITY each
+    # carrier starts with (shrinkage: a few orders cannot beat many).
+    carrier_policy: str = "entrega"
+    carrier_prior_strength: float = 8.0
+    carrier_p_tie: float = 3.0
     # Metrics module: freight assumed when an order has no risk assessment (COP), and Dropi's
     # commission as a % of the order revenue.
     metrics_default_freight: int = 12000

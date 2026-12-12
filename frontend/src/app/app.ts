@@ -21,6 +21,7 @@ const LINKS = [
   { path: '/pedidos', icon: 'box', label: 'Pedidos' },
   { path: '/chats', icon: 'chat', label: 'Chats' },
   { path: '/stock', icon: 'thermo', label: 'Stock' },
+  { path: '/transportadoras', icon: 'truck', label: 'Transportadoras' },
   { path: '/metrics', icon: 'chart', label: 'Métricas' },
   { path: '/tablero', icon: 'board', label: 'Tablero' },
   { path: '/integraciones', icon: 'plug', label: 'Integraciones' },

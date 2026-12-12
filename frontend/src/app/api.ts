@@ -20,6 +20,27 @@ export interface NoveltyAction {
   customer_said: string | null; notified_at: string | null; hours_waiting: number | null;
   cas_text: string | null; hint: string;
 }
+export type CarrierPolicy = 'entrega' | 'ganancia' | 'barata' | string;
+export type CarrierConfidence = 'alta' | 'media' | 'baja';
+export interface CarrierQuote {
+  carrier: string; cost: number | null; p: number | null; level: 'ciudad' | 'departamento' | 'nacional' | 'previo' | string;
+  sample: number | null; expected_value: number | null; chosen: boolean; reason: string;
+}
+export interface CarrierChoice { policy: CarrierPolicy; chosen: string; cheapest: string | null; reason: string; quotes: CarrierQuote[]; }
+export interface CarrierRank {
+  carrier: string; score: number | null; p: number | null; confidence: CarrierConfidence; sample: number;
+  shipped: number; delivered: number; returned: number; in_flight: number;
+  effectiveness: number | null; return_rate: number | null; novelty_rate: number | null; novelty_recovery: number | null;
+  office_rate: number | null; avg_days_to_deliver: number | null; avg_freight: number | null; cost_per_delivery: number | null;
+  verdict: string;
+}
+export interface CarrierDeptEntry { carrier: string; p: number | null; sample: number; delivered: number; returned: number; confidence: CarrierConfidence; }
+export interface CarrierDept { department: string; best: string | null; carriers: CarrierDeptEntry[]; }
+export interface CarrierReport {
+  days: number; policy: CarrierPolicy; prior: number; synced_at: string | null; notes: string[];
+  ranking: CarrierRank[]; by_department: CarrierDept[];
+}
+export interface CarrierSuggestion { policy: CarrierPolicy; chosen: string | null; reason: string; quotes: CarrierQuote[]; }
 export interface Order {
   id: number; shopify_name: string; status: string; status_reason: string | null;
   customer_name: string; phone: string | null; department: string; city: string;
@@ -27,6 +48,7 @@ export interface Order {
   dropi_order_id: string | null; tracking_code: string | null; carrier: string | null; created_at: string;
   dropi_status?: string | null;
   novelty_action?: NoveltyAction | null;
+  carrier_choice?: CarrierChoice | null;
   products?: { title: string; quantity: number }[];
   /** Profitability traffic light; null/undefined = not evaluated yet. */
   traffic?: Traffic | null; traffic_reason?: string; margin?: number | null; expected_profit?: number | null;
@@ -213,6 +235,11 @@ export class Api {
   pushTest() { return this.http.post<{ delivered: number }>('/api/push/test', {}); }
   sweep() { return this.http.get<Sweep>('/api/sweeps/last'); }
   runSweep() { return this.http.post('/api/sweeps/run', {}); }
+  carriers(days = 180) { return this.http.get<CarrierReport>('/api/carriers', { params: { days } }); }
+  syncCarriers() { return this.http.post<{ queued: boolean }>('/api/carriers/sync', {}); }
+  suggestCarrier(city: string, department: string, total: number) {
+    return this.http.get<CarrierSuggestion>('/api/carriers/suggest', { params: { city, department, total } });
+  }
   stock() { return this.http.get<StockReport>('/api/stock'); }
   refreshStock() { return this.http.post<{ queued: boolean }>('/api/stock/refresh', {}); }
   metrics(from: string, to: string) { return this.http.get<MetricsReport>('/api/metrics', { params: { from, to } }); }

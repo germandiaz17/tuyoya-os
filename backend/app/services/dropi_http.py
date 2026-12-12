@@ -102,6 +102,9 @@ class HttpDropi:
     async def find_orders(self, phone: str, name: str = "", days: int = 10) -> list[DropiOrder]:
         return []  # the integrations API has no search; the Dropi MCP client implements it
 
+    async def order_history(self, since, until) -> list[dict]:
+        return []  # the carrier study reads Dropi only through the MCP
+
     async def create_order(self, request: DropiOrderRequest) -> DropiCreated:
         total = request.total_order or sum(
             int(p["price"]) * int(p["quantity"]) for p in request.products

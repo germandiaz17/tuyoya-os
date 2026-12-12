@@ -573,8 +573,8 @@ def test_worker_registers_the_job_hourly_at_minute_25():
     assert worker.sync_meta_insights in worker.WorkerSettings.functions
     job = next(c for c in worker.WorkerSettings.cron_jobs if c.name == "sync_meta_insights")
     assert job.minute == 25 and job.hour is None
-    assert len(worker.WorkerSettings.functions) == 18
-    assert len(worker.WorkerSettings.cron_jobs) == 12
+    assert len(worker.WorkerSettings.functions) == 19
+    assert len(worker.WorkerSettings.cron_jobs) == 13
     assert any(c.name == "requeue_received" for c in worker.WorkerSettings.cron_jobs)
 
 

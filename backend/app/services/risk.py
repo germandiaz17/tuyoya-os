@@ -9,6 +9,11 @@ R3: the buyer's return probability (Dropi fingerprint) must be below MAX_RETURN_
     the buyer must not return more than it receives. Buyers without history pass: "no data" is
     not "bad buyer".
 R7: the expected profit of the order must not be negative (see `_profit`).
+Carrier choice: with carrier history (see services/carriers.py) the carrier is the one with the best
+    smoothed delivery probability for the destination (CARRIER_POLICY), not the cheapest; the choice
+    and its Spanish reason are left in a `carrier_choice` event. Without history: the cheapest.
+    The chosen carrier's smoothed p also stands in for DEFAULT_DELIVERY_PROBABILITY in R7 when the
+    buyer has no usable Dropi fingerprint.
 Traffic light: every verdict carries a `level` (green, yellow, red). Red = not a prospect to ship
     (R3, R4, R6, R7, no coverage); yellow = it needs a human or the assistant (missing data, a
     rule that could not be checked, thin profit); green = nothing to fix.
@@ -18,7 +23,7 @@ Invariants:
   verificar") and `fingerprint_error` in the data. Neither warning blocks by itself.
 - Blocked orders go to human review (exception); nothing is cancelled automatically.
 On failure: DropiError from Dropi is caught here and turned into a warning.
-Tests: tests/test_risk_dispatch.py
+Tests: tests/test_risk_dispatch.py, tests/test_carriers.py
 """
 
 import re
@@ -29,6 +34,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.config import Settings
 from app.models import Order
+from app.services import carriers
 from app.services.conversations import format_cop
 from app.services.dropi import CarrierQuote, DropiClient
 from app.services.dropi_errors import DropiAuthError, DropiError, DropiUnavailable, safe_error
@@ -175,14 +181,16 @@ async def product_costs(
 
 def _profit(
     order: Order, products: list[dict], freight: float, costs: dict[int, float],
-    fingerprint, settings: Settings,
+    fingerprint, settings: Settings, carrier_p: float | None = None,
 ) -> dict | None:
     """Expected profit of shipping this order, in COP.
 
     margin = what the customer pays - product cost - freight (what we keep if it is delivered).
     loss = freight x RETURN_LOSS_FACTOR (what a return costs us).
     The buyer's delivered/returned odds come from the Dropi fingerprint (normalized, because they
-    do not add up to 100); a buyer without history gets DEFAULT_DELIVERY_PROBABILITY.
+    do not add up to 100); a buyer without history gets the chosen carrier's smoothed delivery
+    probability (`carrier_p`, a fraction) when there is carrier history, else
+    DEFAULT_DELIVERY_PROBABILITY.
     expected = p_delivered x margin - p_returned x loss. None when a product cost is unknown.
     """
     if any(int(p["id"]) not in costs for p in products):
@@ -196,14 +204,17 @@ def _profit(
         p_del = fingerprint.delivery_probability / total
     else:
         known = False
-        p_del = settings.default_delivery_probability / 100
+        p_del = settings.default_delivery_probability / 100 if carrier_p is None else carrier_p
     expected = p_del * margin - (1 - p_del) * loss
-    return {
+    out = {
         "revenue": round(float(order.total or 0)), "product_cost": round(goods),
         "freight": round(freight), "margin": round(margin), "loss_if_returned": round(loss),
         "p_delivered": round(p_del * 100), "profile_known": known,
         "expected_profit": round(expected),
     }
+    if not known and carrier_p is not None:
+        out["p_source"] = "transportadora"
+    return out
 
 
 @dataclass(slots=True)
@@ -215,11 +226,14 @@ class CarrierPick:
     office: bool = False
     note: str = ""  # why a carrier was substituted (office pickup without a named carrier)
     reason: str = ""  # Spanish reason when `chosen` is None
+    ranked: list = field(default_factory=list)  # RankedQuote, best first (only with history)
+    choice: dict | None = None  # the `carrier_choice` event payload (only with history)
+    chosen_p: float | None = None  # smoothed delivery probability (fraction) of `chosen`
 
 
-def pick_carrier(order: Order, quotes: list[CarrierQuote]) -> CarrierPick:
+def _pick_cheapest(order: Order, quotes: list[CarrierQuote]) -> CarrierPick:
     """Cheapest quote; an office pickup uses the carrier the address names, else the cheapest
-    with its own branch (`CarrierQuote.direct`), else none. `quotes` must not be empty."""
+    with its own branch (`CarrierQuote.direct`), else none."""
     cheapest = min(quotes, key=lambda q: q.cost)
     office = is_office_pickup(order.address1, order.address2 or "")
     if not office:
@@ -237,6 +251,62 @@ def pick_carrier(order: Order, quotes: list[CarrierQuote]) -> CarrierPick:
     reason = ("recogida en oficina sin transportadora: ninguna tiene sede propia "
               f"en el destino (cotizadas: {options})")
     return CarrierPick(None, cheapest, office=True, reason=reason)
+
+
+def pick_carrier(
+    order: Order, quotes: list[CarrierQuote], scores: "carriers.CarrierScores | None" = None,
+    settings: Settings | None = None, goods_cost: float | None = None,
+) -> CarrierPick:
+    """The carrier for an order. `quotes` must not be empty.
+
+    Without `scores` (no history, or the feature off) or `settings`: the cheapest quote, exactly as
+    before. With them: the policy of `carriers.rank_quotes` (CARRIER_POLICY). Office pickup rules
+    come first in both cases: the carrier the address names, else only quotes with their own
+    branch (`CarrierQuote.direct`), else none.
+    """
+    if scores is None or settings is None:
+        return _pick_cheapest(order, quotes)
+    cheapest = min(quotes, key=lambda q: q.cost)
+    ranked = carriers.rank_quotes(order, quotes, scores, settings, goods_cost)
+    office = is_office_pickup(order.address1, order.address2 or "")
+    note, why = "", ""
+    chosen_rank = ranked[0]
+    if office:
+        named = named_carrier(f"{order.address1} {order.address2 or ''}", quotes)
+        if named:
+            chosen_rank = next(r for r in ranked if r.quote is named)
+            why = "la que nombra la dirección (recogida en oficina)"
+        else:
+            direct = [q for q in quotes if q.direct]
+            if not direct:
+                options = ", ".join(sorted({str(q.carrier) for q in quotes}))
+                reason = ("recogida en oficina sin transportadora: ninguna tiene sede propia "
+                          f"en el destino (cotizadas: {options})")
+                return CarrierPick(None, cheapest, office=True, reason=reason)
+            best = carriers.rank_quotes(order, direct, scores, settings, goods_cost)[0]
+            chosen_rank = next(r for r in ranked if r.quote is best.quote)
+            how = ("la más barata" if carriers.policy_of(settings) == "barata"
+                   else "la de mejor entrega")
+            note = (f"recogida en oficina sin transportadora: se usa {chosen_rank.carrier}, "
+                    f"{how} con sede propia en el destino")
+            why = f"{how} con sede propia en el destino (recogida en oficina)"
+    carriers.finalize(ranked, chosen_rank, order, settings, why)
+    return CarrierPick(
+        chosen_rank.quote, cheapest, office=office, note=note, ranked=ranked,
+        choice=carriers.choice_record(order, ranked, chosen_rank, cheapest, settings),
+        chosen_p=None if chosen_rank.level == "previo" else chosen_rank.p,
+    )
+
+
+def _record_choice(order: Order, pick: CarrierPick, source: str) -> None:
+    """Leave a `carrier_choice` event (policy, chosen, cheapest, p of each quote, Spanish reason).
+    The same choice as the last one is not recorded again."""
+    if pick.choice is None:
+        return
+    last = next((e for e in reversed(order.events) if e.type == "carrier_choice"), None)
+    if last is not None and last.data == pick.choice:
+        return
+    add_event(order, "carrier_choice", source, pick.choice)
 
 
 async def choose_carrier(
@@ -267,8 +337,11 @@ async def choose_carrier(
     if not quotes:
         _trace(order, "quote_shipping", args, "0 transportadoras", started, source="dispatch")
         return None, "ninguna transportadora cubre el destino"
-    pick = pick_carrier(order, quotes)
+    scores = await carriers.cached_scores(settings)
+    pick = pick_carrier(order, quotes, scores, settings,
+                        carriers.known_goods_cost(products, settings))
     _trace(order, "quote_shipping", args, _pick_summary(order, pick), started, source="dispatch")
+    _record_choice(order, pick, "dispatch")
     return pick.chosen, pick.reason
 
 
@@ -307,6 +380,8 @@ def _pick_summary(order: Order, pick: CarrierPick) -> str:
     """"ENVIA $16.257 (más barata con sede propia)": what was chosen and why."""
     if pick.chosen is None:
         return pick.reason or "ninguna transportadora utilizable"
+    if pick.choice is not None:
+        return f"{pick.chosen.carrier} {format_cop(pick.chosen.cost)} ({pick.choice['reason']})"
     if pick.office and named_carrier(f"{order.address1} {order.address2 or ''}", [pick.chosen]):
         why = "la nombrada en la dirección"
     elif pick.note:
@@ -340,6 +415,7 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
     warning = ""
     data: dict = {}
     chosen = None
+    carrier_p: float | None = None
     quote_args = {"city": order.city, "department": order.department,
                   "products": [p["id"] for p in products]}
     started = time.monotonic()
@@ -364,7 +440,11 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
         if not quotes:
             return RiskVerdict(ok=False, level="red",
                                reason="R4: ninguna transportadora cubre el destino")
-        pick = pick_carrier(order, quotes)
+        scores = await carriers.cached_scores(settings)
+        pick = pick_carrier(order, quotes, scores, settings,
+                            carriers.known_goods_cost(products, settings))
+        _record_choice(order, pick, "risk")
+        carrier_p = pick.chosen_p
         cheapest, chosen, office, office_note = pick.cheapest, pick.chosen, pick.office, pick.note
         data = {"quotes": [{"carrier": q.carrier, "cost": round(q.cost),
                             "direct": q.direct} for q in quotes]}
@@ -459,7 +539,7 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
     notes = [office_note] if office_note else []
     if chosen is not None:
         costs, cost_warning = await product_costs(dropi, products, settings)
-        profit = _profit(order, products, chosen.cost, costs, fingerprint, settings)
+        profit = _profit(order, products, chosen.cost, costs, fingerprint, settings, carrier_p)
         if profit is not None:
             data["profit"] = profit
             if profit["expected_profit"] < 0:

@@ -579,6 +579,11 @@ def _product_stock(pid: int, row: dict[str, Any]):
     return ProductStock(id=pid, name=name, stock=total, variations=variations)
 
 
+HISTORY_WINDOW_DAYS = 89  # from..until spans at most 90 days, both ends included
+HISTORY_PAGE = 100
+HISTORY_MAX_PAGES = 100
+
+
 class McpDropi:
     """`DropiClient` backed by Dropi's MCP tools (the connected Dropi account)."""
 
@@ -706,6 +711,42 @@ class McpDropi:
             detail = _error_detail(failed)
             raise DropiRejected(f"list_orders: {detail[:120]}", detail=detail)
         return []
+
+    async def order_history(self, since, until) -> list[dict[str, Any]]:
+        """Every Dropi order created in [since, until] (dates), for the carrier study.
+
+        list_orders is asked in windows of at most 90 days (`from`/`until`), page by page
+        (`result_number` 100, `start` = rows already read). Rows are deduplicated by order id.
+        Raises: DropiRejected on a tool error (a failed page is never "no orders"), plus the
+        DropiError of the transport.
+        """
+        from datetime import timedelta
+
+        found: dict[str, dict[str, Any]] = {}
+        window_start = since
+        while window_start <= until:
+            window_end = min(window_start + timedelta(days=HISTORY_WINDOW_DAYS), until)
+            start = 0
+            for _ in range(HISTORY_MAX_PAGES):
+                result = await self._call("list_orders", {
+                    "from": window_start.isoformat(), "until": window_end.isoformat(),
+                    "result_number": HISTORY_PAGE, "start": start,
+                })
+                if result.is_error:
+                    detail = _error_detail(result)
+                    raise DropiRejected(f"list_orders: {detail[:120]}", detail=detail)
+                rows = _rows(result.data)
+                fresh = 0
+                for row in rows:
+                    key = str(row.get("order_id") or "")
+                    if key and key not in found:
+                        found[key] = row
+                        fresh += 1
+                if len(rows) < HISTORY_PAGE or not fresh:
+                    break
+                start += len(rows)
+            window_start = window_end + timedelta(days=1)
+        return list(found.values())
 
     async def create_order(self, request):
         """Create the Dropi order; city and department go in Dropi's own spelling (E3.7).

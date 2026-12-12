@@ -35,7 +35,7 @@ from app.services.demo import (
     reset_demo,
     run_job,
 )
-from app.services.demo_dropi import MENU, NEXT, DemoStore, fingerprint_kind
+from app.services.demo_dropi import HISTORY_BASE_ID, MENU, NEXT, DemoStore, fingerprint_kind
 from app.services.demo_scenarios import run_scenario
 from app.services.demo_seed import seed
 from app.services.demo_whatsapp import settle_messages
@@ -362,6 +362,7 @@ async def state(session: AsyncSession = Depends(get_session)) -> DemoStateOut:
             next_status=NEXT.get(normalize(rec["status"])),
         )
         for rec in sorted(snapshot["orders"].values(), key=lambda r: -int(r["order_id"]))
+        if int(rec["order_id"]) < HISTORY_BASE_ID  # not the carrier study's old orders
     ]
     seen: set[str] = set()
     phones: list[DemoPhoneOut] = []

@@ -35,6 +35,7 @@ from app.services.dropi_mcp import (
 )
 
 DEMO_DROPI_BASE = 900_000_000
+HISTORY_BASE_ID = 950_000_000  # simulated old orders of the carrier study; hidden in the demo UI
 DEMO_PHONE_PREFIX = "3000000"
 STATE_KEY = "demo_dropi"
 LOG_LIMIT = 100
@@ -552,6 +553,9 @@ def _list_orders_text(records: list[dict[str, Any]], args: dict[str, Any]) -> st
                 rec["created_at"],
             ]
         )
+    if args.get("result_number"):  # pagination: `start` rows already read, a page of this size
+        first = max(int(args.get("start") or 0), 0)
+        rows = rows[first:first + int(args["result_number"])]
     columns = (
         "order_id,status,customer_name,customer_phone,city,total,currency,payment_method,"
         "shipping_company,rate_type,created_at"

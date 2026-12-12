@@ -82,8 +82,9 @@ class OrderOut(BaseModel):
 
 
 class OrderDetailOut(OrderOut):
-    """Order plus its event log."""
+    """Order plus its event log and why its carrier was chosen."""
     events: list[EventOut]
+    carrier_choice: dict | None = None
 
 
 @router.get(

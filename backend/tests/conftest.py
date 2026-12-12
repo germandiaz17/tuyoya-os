@@ -85,3 +85,13 @@ def signed(payload: dict, topic: str = "orders/create", webhook_id: str = "wh-1"
         "Content-Type": "application/json",
     }
     return body, headers
+
+
+@pytest.fixture(autouse=True)
+def _fresh_carrier_scores():
+    """The carrier scores are cached per process: no test sees another test's history."""
+    from app.services import carriers
+
+    carriers.reset_cache()
+    yield
+    carriers.reset_cache()

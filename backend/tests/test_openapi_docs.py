@@ -20,8 +20,8 @@ DOCS_JSON = Path(__file__).parents[2] / "docs" / "openapi.json"
 
 
 def test_every_operation_is_counted():
-    assert len(OPERATIONS) == 50
-    assert len(SCHEMA["paths"]) == 45
+    assert len(OPERATIONS) == 53
+    assert len(SCHEMA["paths"]) == 48
 
 
 @pytest.mark.parametrize(("method", "path", "op"), OPERATIONS, ids=IDS)
@@ -38,7 +38,7 @@ def test_title_and_tags():
     assert SCHEMA["info"]["title"] == "TuyOS API"
     assert [t["name"] for t in SCHEMA["tags"]] == [
         "webhooks", "auth", "orders", "conversations", "push", "sweeps", "stock", "metrics",
-        "system", "board", "integrations", "demo", "health",
+        "carriers", "system", "board", "integrations", "demo", "health",
     ]  # fmt: skip
 
 

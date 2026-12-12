@@ -18,6 +18,7 @@ export const routes: Routes = [
   { path: 'chats/:phone', canActivate: [authed], loadComponent: () => import('./pages/inbox').then((m) => m.Inbox) },
   { path: 'stock', canActivate: [authed], loadComponent: () => import('./pages/stock').then((m) => m.StockPage) },
   { path: 'metrics', canActivate: [authed], loadComponent: () => import('./pages/metrics').then((m) => m.MetricsPage) },
+  { path: 'transportadoras', canActivate: [authed], loadComponent: () => import('./pages/carriers').then((m) => m.CarriersPage) },
   { path: 'tablero', canActivate: [authed], loadComponent: () => import('./pages/board').then((m) => m.Board) },
   { path: 'integraciones', canActivate: [authed], loadComponent: () => import('./pages/integrations').then((m) => m.Integrations) },
   { path: 'demo', canActivate: [authed], loadComponent: () => import('./pages/demo').then((m) => m.DemoPage) },

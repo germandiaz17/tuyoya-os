@@ -5,7 +5,7 @@ Dropi through the MCP session, Dropi status changes and the sync). No status is 
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -23,6 +23,7 @@ from app.services.demo import (
     customer_says,
     run_job,
 )
+from app.services.demo_dropi import HISTORY_BASE_ID
 from app.services.demo_whatsapp import settle_messages
 
 log = logging.getLogger(__name__)
@@ -262,6 +263,84 @@ async def seed_ad_spend(now: datetime | None = None) -> int:
         return rows
 
 
+# Carrier history of the simulated Dropi account: per carrier, the delivery rate of its closed
+# orders in each city (the rest of the carrier's cities use `base`) and the two statuses its open
+# orders show. The differences are on purpose: Envía is best in the big cities but weak in
+# Villavicencio, Inter wins there and in Santander, Coordinadora is the Atlántico carrier, TCC is
+# average and has the most novelties; Veloces has three perfect orders (too few to trust).
+HISTORY_CITIES = ["Bogotá", "Medellín", "Cali", "Barranquilla", "Bucaramanga", "Villavicencio"]
+HISTORY_PER_CITY = 12  # orders per carrier and city; the last two are still open
+HISTORY_RATES: dict[str, tuple[float, dict[str, float], tuple[str, str]]] = {
+    "ENVIA": (0.86, {"Bogotá": 0.92, "Medellín": 0.90, "Villavicencio": 0.50,
+                     "Barranquilla": 0.80}, ("EN TRANSITO", "EN REPARTO")),
+    "INTERRAPIDISIMO": (0.78, {"Villavicencio": 0.90, "Bucaramanga": 0.90, "Bogotá": 0.70,
+                               "Medellín": 0.70}, ("EN TRANSITO", "NOVEDAD")),
+    "TCC": (0.70, {"Cali": 0.90, "Barranquilla": 0.60}, ("NOVEDAD", "INTENTO DE ENTREGA")),
+    "COORDINADORA": (0.80, {"Barranquilla": 0.95, "Bucaramanga": 0.60},
+                     ("EN TRANSITO", "PARA RECLAMAR EN OFICINA")),
+}
+
+
+def history_records(now: datetime) -> list[dict]:
+    """Simulated Dropi orders of the last ~5 months (deterministic, no randomness)."""
+    stamp = now.astimezone(timezone(timedelta(hours=-5))).replace(microsecond=0, tzinfo=None)
+    records: list[dict] = []
+
+    def add(carrier: str, city: str, status: str, back: int) -> None:
+        n = len(records) + 1
+        created = (stamp - timedelta(days=back)).isoformat()
+        records.append({
+            "order_id": str(HISTORY_BASE_ID + n), "status": status, "name": "Historial",
+            "surname": f"Demo {n}", "phone": f"399{n:07d}", "dir": "", "city": city.upper(),
+            "state": "", "products": [], "total": 79900, "shop_order_number": "",
+            "tracking_code": f"9{n:011d}", "carrier": carrier, "novelty": "",
+            "created_at": created, "updated_at": created, "history": [],
+        })
+
+    for c, (carrier, (base, rates, open_statuses)) in enumerate(HISTORY_RATES.items()):
+        for k, city in enumerate(HISTORY_CITIES):
+            closed = HISTORY_PER_CITY - 2
+            delivered = round(rates.get(city, base) * closed)
+            for i in range(HISTORY_PER_CITY):
+                back = 6 + (i * 13 + k * 17 + c * 5) % 150
+                if i < delivered:
+                    status = "ENTREGADO"
+                elif i < closed:
+                    status = "DEVOLUCION"
+                else:
+                    status = open_statuses[i - closed]
+                add(carrier, city, status, back)
+    for i in range(3):
+        add("VELOCES", "Bogotá", "ENTREGADO", 20 + i * 9)
+    return records
+
+
+async def seed_carrier_history(now: datetime | None = None) -> int:
+    """Put a Dropi order history in the simulated account and read it with the REAL sync
+    (idempotent), so the Transportadoras page and the carrier choice have data offline."""
+    from app.models import CarrierOutcome
+    from app.services import carriers
+    from app.services.demo_dropi import DemoMcpSession, DemoStore
+    from app.services.dropi_mcp import McpDropi
+
+    now = now or datetime.now(UTC)
+    async with _factory()() as session:
+        if (await session.execute(select(CarrierOutcome.dropi_order_id).limit(1))).first():
+            return 0
+    store = DemoStore()
+    records = history_records(now)
+
+    def fn(state: dict) -> None:
+        for rec in records:
+            state["orders"].setdefault(rec["order_id"], rec)
+
+    await store.mutate(fn)
+    settings = get_settings()
+    dropi = McpDropi(DemoMcpSession(store=store, real=None), settings)  # type: ignore[arg-type]
+    async with _factory()() as session:
+        return await carriers.sync_history(session, dropi, settings, now)
+
+
 def _factory():
     import app.db as db
 
@@ -285,6 +364,7 @@ async def seed(queue: JobQueue | None = None) -> dict:
     await seed_ad_spend()
     existing = await _statuses()
     if existing:
+        await seed_carrier_history()
         return {"created": 0, "orders": existing}
     settings = get_settings()
     safe = _SafeQueue(queue)
@@ -324,6 +404,7 @@ async def seed(queue: JobQueue | None = None) -> dict:
     async with _factory()() as session:  # S7: messages show as delivered
         await settle_messages(session)
         await session.commit()
+    await seed_carrier_history()  # after the orders: their cities teach the departments
     result = await _statuses()
     log.info("demo seed: %d orders", len(result))
     return {"created": len(result), "orders": result}

@@ -817,7 +817,7 @@
         "type": "object"
       },
       "OrderDetailOut": {
-        "description": "Order plus its event log.",
+        "description": "Order plus its event log and why its carrier was chosen.",
         "properties": {
           "address1": {
             "title": "Address1",
@@ -837,6 +837,18 @@
               }
             ],
             "title": "Carrier"
+          },
+          "carrier_choice": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Carrier Choice"
           },
           "city": {
             "title": "City",
@@ -2227,6 +2239,231 @@
         "summary": "Update a board task",
         "tags": [
           "board"
+        ]
+      }
+    },
+    "/api/carriers": {
+      "get": {
+        "description": "Cada transportadora con su probabilidad de entrega suavizada (score), entregas,\ndevoluciones, novedades, recuperación de novedades, oficina, días y flete, más la mejor por\ndepartamento y la política de elección vigente. Sale del historial de Dropi y de los\npedidos de TuyOS.",
+        "operationId": "get_report_api_carriers_get",
+        "parameters": [
+          {
+            "description": "Días de historial que se leen",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 180,
+              "description": "Días de historial que se leen",
+              "maximum": 730,
+              "minimum": 7,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Report Api Carriers Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Token del panel ausente, inválido o vencido"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ranking de transportadoras",
+        "tags": [
+          "carriers"
+        ]
+      }
+    },
+    "/api/carriers/suggest": {
+      "get": {
+        "description": "Cotiza el destino en Dropi (MCP) y ordena las transportadoras con la política vigente:\nprobabilidad de entrega suavizada, costo, valor esperado y la elegida.",
+        "operationId": "suggest_api_carriers_suggest_get",
+        "parameters": [
+          {
+            "description": "Ciudad de destino",
+            "in": "query",
+            "name": "city",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Ciudad de destino",
+              "title": "City",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Departamento de destino",
+            "in": "query",
+            "name": "department",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Departamento de destino",
+              "title": "Department",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Total del pedido en COP",
+            "in": "query",
+            "name": "total",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Total del pedido en COP",
+              "title": "Total",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Claves o ids de producto, «clave:cantidad»",
+            "in": "query",
+            "name": "products",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Claves o ids de producto, «clave:cantidad»",
+              "title": "Products",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Suggest Api Carriers Suggest Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Token del panel ausente, inválido o vencido"
+          },
+          "422": {
+            "description": "Datos inválidos"
+          },
+          "503": {
+            "description": "Dropi no está conectado o falló"
+          }
+        },
+        "summary": "Sugerir transportadora para un pedido hipotético",
+        "tags": [
+          "carriers"
+        ]
+      }
+    },
+    "/api/carriers/sync": {
+      "post": {
+        "description": "Encola el trabajo sync_carrier_history (uno por minuto como máximo) y responde sin\nesperar.",
+        "operationId": "sync_history_api_carriers_sync_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Sync History Api Carriers Sync Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Token del panel ausente, inválido o vencido"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Actualizar el historial de transportadoras ahora",
+        "tags": [
+          "carriers"
         ]
       }
     },
@@ -4931,6 +5168,10 @@
     {
       "description": "Métricas: ventas, resultado de Dropi y gasto de Meta.",
       "name": "metrics"
+    },
+    {
+      "description": "Transportadoras: ranking por resultados reales y sugerencia de transportadora.",
+      "name": "carriers"
     },
     {
       "description": "Connection checks for external services.",

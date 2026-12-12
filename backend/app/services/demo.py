@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import Settings
-from app.models import Message, Order, Product, Setting, Task
+from app.models import CarrierOutcome, Message, Order, Product, Setting, Task
 from app.queue import JobQueue
 from app.services.alerts import clear_alert
 from app.services.conversations import InboundResult, handle_inbound
@@ -42,6 +42,7 @@ DEMO_TAG = "tuyos-demo"
 MIN_LIVE_NUMBER = 9101
 DEMO_SETTING_KEYS = (
     "demo_dropi", "demo_seed", "demo_board", "last_sweep", "last_status_sync",
+    "carrier_synced_at",
 )
 DEMO_PHONE_LIKE = "+573000000%"
 
@@ -403,6 +404,7 @@ async def reset_demo(session: AsyncSession) -> int:
         delete(Message).where(Message.order_id.is_(None), Message.phone.like(DEMO_PHONE_LIKE))
     )
     await session.execute(delete(Setting).where(Setting.key.in_(DEMO_SETTING_KEYS)))
+    await session.execute(delete(CarrierOutcome))
     await session.commit()
     await clear_alert("assistant")  # the simulated "Sin crédito" banner, if it was on
     return len(orders)

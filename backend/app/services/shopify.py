@@ -19,17 +19,23 @@ def verify_hmac(raw_body: bytes, header_hmac: str | None, secret: str) -> bool:
         return False
     digest = hmac.new(secret.encode(), raw_body, hashlib.sha256).digest()
     expected = base64.b64encode(digest).decode()
-    return hmac.compare_digest(expected, header_hmac)
+    return hmac.compare_digest(expected.encode(), header_hmac.encode())
 
 
 def normalize_phone(value: str | None, default_country: str = "57") -> str | None:
-    """Return an E.164 phone (+57XXXXXXXXXX) or None if it can't be read."""
+    """Return an E.164 Colombian mobile (+573XXXXXXXXX) or None if it can't be read.
+
+    Accepts 3001234567, 573001234567, +57 300 123 4567 and 0057... forms; anything else (other
+    lengths or prefixes, extra digits, landlines) is None so validation asks for the number.
+    """
     if not value:
         return None
     digits = re.sub(r"\D", "", value)
-    if len(digits) == 10 and digits.startswith("3"):  # Colombian mobile without country code
+    if digits.startswith("00"):  # international call prefix
+        digits = digits[2:]
+    if len(digits) == 10:
         digits = default_country + digits
-    if len(digits) < 11 or len(digits) > 15:
+    if not re.fullmatch(re.escape(default_country) + r"3\d{9}", digits):
         return None
     return "+" + digits
 

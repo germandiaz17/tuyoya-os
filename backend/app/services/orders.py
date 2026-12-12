@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -55,10 +56,10 @@ async def upsert_from_shopify(
     created = order is None
     if order is None:
         order = Order(shopify_id=parsed.shopify_id, status=OrderStatus.RECEIVED, events=[])
-        session.add(order)
 
     previous_edit = (order.raw or {}).get(EDIT_KEY)  # a manual edit survives Shopify updates
 
+    before = {f: getattr(order, f) for f in DATA_FIELDS}
     order.shopify_name = parsed.shopify_name
     order.customer_name = parsed.customer_name
     order.phone = parsed.phone
@@ -79,13 +80,28 @@ async def upsert_from_shopify(
             order.is_test = True
             set_status(order, OrderStatus.TEST, "R12: test tag")
     else:
-        add_event(order, "updated", "shopify", {})
+        changed = sorted(f for f in DATA_FIELDS if getattr(order, f) != before[f])
+        add_event(order, "updated", "shopify", {"changed": changed} if changed else {})
 
+    if created:
+        try:
+            # A savepoint: a concurrent orders/create may insert the same shopify_id first.
+            async with session.begin_nested():
+                session.add(order)
+                await session.flush()
+        except IntegrityError:
+            return await upsert_from_shopify(session, parsed, payload, test_tags)  # now it exists
     return order, created
 
 
 EDIT_KEY = "tuyos_edit"
-EDITABLE = ("quantity", "total", "address1", "address2", "customer_name")
+EDITABLE = (
+    "quantity", "total", "address1", "address2", "customer_name", "phone", "city", "department"
+)
+# Fields a Shopify update can change under us; an "updated" event lists the ones that did.
+DATA_FIELDS = (
+    "customer_name", "phone", "department", "city", "address1", "address2", "quantity", "total"
+)
 
 
 def _apply_edit(order: Order, edit: dict[str, Any]) -> None:
@@ -105,17 +121,21 @@ def _apply_edit(order: Order, edit: dict[str, Any]) -> None:
         order.address2 = edit["address2"]
     if edit.get("customer_name"):
         order.customer_name = edit["customer_name"]
+    for field in ("phone", "city", "department"):
+        if edit.get(field):
+            setattr(order, field, edit[field])
     raw[EDIT_KEY] = edit
     order.raw = raw
 
 
 def edit_order(
     order: Order, changes: dict[str, Any], source: str, note: str = "",
-    allow_empty: tuple[str, ...] = (),
+    allow_empty: tuple[str, ...] = (), log: bool = True,
 ) -> dict[str, Any]:
     """Change units, total or address of an order that Shopify will not let us edit (COD
     orders with pending payment). The edit is kept across later Shopify updates.
-    `allow_empty` names the fields that may be set to "" (e.g. address2)."""
+    `allow_empty` names the fields that may be set to "" (e.g. address2). With `log=False` the
+    caller records its own event (the panel and the assistant keep their `edited` event)."""
     clean = {
         k: v for k, v in changes.items()
         if k in EDITABLE and (v not in (None, "", 0) or (k in allow_empty and v == ""))
@@ -125,11 +145,12 @@ def edit_order(
     before = {k: getattr(order, k) for k in clean}
     edit = {**((order.raw or {}).get(EDIT_KEY) or {}), **clean}
     _apply_edit(order, edit)
-    add_event(
-        order,
-        "order_edited",
-        source,
-        {"before": {k: str(v) for k, v in before.items()},
-         "after": {k: str(v) for k, v in clean.items()}, "note": note[:200]},
-    )
+    if log:
+        add_event(
+            order,
+            "order_edited",
+            source,
+            {"before": {k: str(v) for k, v in before.items()},
+             "after": {k: str(v) for k, v in clean.items()}, "note": note[:200]},
+        )
     return clean

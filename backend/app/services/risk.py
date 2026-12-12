@@ -81,6 +81,27 @@ def dropi_products(order: Order, settings: Settings) -> list[dict] | None:
     return _match_total(products, float(order.total or 0)) if products else None
 
 
+def variation_problem(order: Order, settings: Settings) -> str:
+    """Spanish reason when a variable product (polo) line has no usable numeric variation id.
+
+    Without it Dropi would quote and create the order as a simple product (wrong or rejected
+    size), so the order must not be quoted or created."""
+    for item in (order.raw or {}).get("line_items") or []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title", "")).lower()
+        key, product_id = next(
+            ((k, pid) for k, pid in settings.product_map.items() if k in title), (None, None)
+        )
+        if product_id is None or key not in settings.variable_keys:
+            continue
+        sku = str(item.get("sku") or "").strip()
+        if not (sku.isdigit() and int(sku) != product_id):
+            name = str(item.get("title") or key)[:60]
+            return f"falta la talla/color (variación de Dropi) de «{name}»: revisa el SKU"
+    return ""
+
+
 def _match_total(products: list[dict], total: float) -> list[dict]:
     """Discounts (quantity offers) live outside the line price: spread them so Dropi collects
     exactly what the customer pays."""
@@ -229,6 +250,8 @@ async def choose_carrier(
     products = dropi_products(order, settings)
     if products is None:
         return None, "producto sin equivalente en Dropi"
+    if problem := variation_problem(order, settings):
+        return None, problem
     args = {"city": order.city, "department": order.department,
             "products": [p["id"] for p in products]}
     started = time.monotonic()
@@ -311,6 +334,8 @@ async def assess(order: Order, dropi: DropiClient, settings: Settings) -> RiskVe
     products = dropi_products(order, settings)
     if products is None:
         return RiskVerdict(ok=False, level="yellow", reason="producto sin equivalente en Dropi")
+    if problem := variation_problem(order, settings):
+        return RiskVerdict(ok=False, level="yellow", reason=problem)
 
     warning = ""
     data: dict = {}

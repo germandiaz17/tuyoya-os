@@ -26,7 +26,7 @@ def verify_signature(raw_body: bytes, header: str | None, app_secret: str) -> bo
     if not app_secret or not header or not header.startswith("sha256="):
         return False
     expected = hmac.new(app_secret.encode(), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, header.removeprefix("sha256="))
+    return hmac.compare_digest(expected.encode(), header.removeprefix("sha256=").encode())
 
 
 def to_e164(wa_id: str) -> str:

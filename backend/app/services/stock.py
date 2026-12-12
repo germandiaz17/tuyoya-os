@@ -34,6 +34,9 @@ from app.services.risk import dropi_products
 LEVELS_KEY = "stock_levels"
 VARIATION_WINDOW_DAYS = 30
 HISTORY_DAYS = 7
+SNAPSHOT_EVERY = timedelta(hours=3)  # the stock_snapshot cron cycle
+STALE_AFTER = 2 * SNAPSHOT_EVERY  # own latest reading older than this: Dropi stopped listing it
+STALE_ACTION = "Dropi no lo listó en las últimas lecturas: verifica el stock directamente en Dropi"
 
 # Worst first: also the order of the page.
 RANK = {"out": 0, "critical": 1, "risk": 2, "watch": 3, "unknown": 4, "ok": 5}
@@ -262,9 +265,11 @@ async def assess(
         return [(_aware(s.taken_at), s.stock) for s in series.get(key, [])
                 if _aware(s.taken_at) >= window_start]
 
+    latest = max((_aware(s.taken_at) for s in snaps), default=None)
     products = []
     for key, pid in settings.product_map.items():
         rows = series.get((pid, None), [])
+        stale = bool(rows and latest and _aware(rows[-1].taken_at) < latest - STALE_AFTER)
         stock = rows[-1].stock if rows else None
         market = drawdown_per_day(points((pid, None)))
         own = round(window.product.get(pid, 0) / window_days, 1)
@@ -291,6 +296,8 @@ async def assess(
                     "runs_out_on": runs_out_on(now, vdays, vlevel), "level": vlevel,
                 })
         level = _worst([own_level, *(v["level"] for v in variations)])
+        if stale:  # Dropi stopped returning it: the old stock is not a current reading
+            level = "unknown"
         products.append({
             "key": key,
             "name": (rows[-1].label if rows and rows[-1].label else key),
@@ -304,7 +311,7 @@ async def assess(
             "runs_out_on": runs_out_on(now, days_left, level),
             "level": level,
             "level_label": LABELS[level],
-            "action": ACTIONS[level],
+            "action": STALE_ACTION if stale else ACTIONS[level],
             "last_restock_at": _iso(last_restock(points((pid, None)))),
             "history": [{"t": _iso(_aware(s.taken_at)), "stock": s.stock}
                         for s in rows if _aware(s.taken_at) >= now - timedelta(days=HISTORY_DAYS)],

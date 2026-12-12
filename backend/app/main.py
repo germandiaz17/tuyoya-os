@@ -22,6 +22,7 @@ from app.api import (
     conversations,
     demo,
     integrations,
+    metrics,
     orders,
     push,
     stock,
@@ -73,6 +74,7 @@ app = FastAPI(
         {"name": "push", "description": "Web Push subscriptions and test notification."},
         {"name": "sweeps", "description": "Shipment sweep: last result and manual run."},
         {"name": "stock", "description": "Stock thermometer: days of supplier stock left."},
+        {"name": "metrics", "description": "Métricas: ventas, resultado de Dropi y gasto de Meta."},
         {"name": "system", "description": "Connection checks for external services."},
         {"name": "board", "description": "Task board shared by the owner and the agents."},
         {"name": "integrations", "description": "Integration status and the Dropi OAuth login."},
@@ -89,6 +91,7 @@ app.include_router(conversations.router, dependencies=[Depends(require_auth)])
 app.include_router(push.router, dependencies=[Depends(require_auth)])
 app.include_router(sweeps.router, dependencies=[Depends(require_auth)])
 app.include_router(stock.router, dependencies=[Depends(require_auth)])
+app.include_router(metrics.router, dependencies=[Depends(require_auth)])
 app.include_router(system.router, dependencies=[Depends(require_auth)])
 app.include_router(board.router, dependencies=[Depends(require_auth)])
 app.include_router(integrations.router)  # auth per route: the OAuth callback is public

@@ -11,7 +11,7 @@ Tests: tests/test_risk_dispatch.py, tests/test_dispatch_mcp.py
 from app.config import Settings
 from app.models import Order
 from app.services.dropi import DropiOrderRequest
-from app.services.risk import _national, dropi_products
+from app.services.risk import _national, dropi_products, variation_problem
 
 
 def build_request(
@@ -21,6 +21,8 @@ def build_request(
     products = dropi_products(order, settings)
     if products is None:
         return "producto sin equivalente en Dropi"
+    if problem := variation_problem(order, settings):
+        return problem
     parts = order.customer_name.split()
     if len(parts) < 2:
         return "falta el apellido"

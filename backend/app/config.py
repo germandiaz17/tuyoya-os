@@ -4,7 +4,7 @@ Why: every secret and threshold lives in the environment, never in code.
 Sections (in field order): database and Redis, panel login, Shopify, test-order tags (R12),
 WhatsApp Cloud API and templates, agent token, quiet hours, R1/R5 zones, reminders, shipment
 sweeps, Web Push, Dropi rules R3/R4, Dropi (MCP, legacy API, product map), stock thermometer,
-assistant, demo.
+Meta Ads and metrics, assistant, demo.
 Invariants:
 - Defaults are safe: an empty secret leaves that integration off (panel locked, agent endpoint 404).
 - With DEMO_MODE=true `_demo_defaults` fills only what the .env left unset: admin password
@@ -155,6 +155,24 @@ class Settings(BaseSettings):
     stock_window_days: int = 7
     stock_keep_days: int = 60
 
+    # Meta Marketing API (ad spend and delivery per campaign and day). Empty token = Meta off.
+    # The token needs `ads_read` on the ad account; it is only ever sent to graph.facebook.com.
+    meta_ads_token: str = ""
+    meta_ad_account_id: str = "act_38975436942070495"
+    meta_api_version: str = "v21.0"
+    # The hourly sync re-reads this many recent days (Meta revises them); 90 if the table is empty.
+    meta_sync_days: int = 3
+    # Campaign name words -> product key (JSON). Only keys that exist in the product map are used,
+    # and each key itself always matches. Manual assignments in the panel win over these.
+    meta_campaign_aliases: str = (
+        '{"candela": ["candela", "crema"], "polo": ["polo"], "kit figura": ["figura", "kit"], '
+        '"bloom": ["bloom"], "olla freidora": ["olla", "freidora"]}'
+    )
+    # Metrics module: freight assumed when an order has no risk assessment (COP), and Dropi's
+    # commission as a % of the order revenue.
+    metrics_default_freight: int = 12000
+    dropi_commission_pct: float = 0.0
+
     # Chat assistant (Claude) that reads customer replies and fills in missing order data.
     anthropic_api_key: str = ""
     assistant_model: str = "claude-haiku-5-5"
@@ -208,6 +226,26 @@ class Settings(BaseSettings):
             return {int(k): float(v) for k, v in json.loads(self.dropi_product_cost).items()}
         except (ValueError, TypeError, AttributeError):
             return {}
+
+    @property
+    def campaign_aliases(self) -> dict[str, list[str]]:
+        """Campaign-name words per product key, only for keys in the product map."""
+        import json
+
+        try:
+            raw = json.loads(self.meta_campaign_aliases)
+            wanted = set(self.product_map)
+            return {
+                str(k).lower(): [str(w) for w in words]
+                for k, words in raw.items()
+                if str(k).lower() in wanted and isinstance(words, list)
+            }
+        except (ValueError, AttributeError, TypeError):
+            return {}
+
+    @property
+    def meta_configured(self) -> bool:
+        return bool(self.meta_ads_token.strip() and self.meta_ad_account_id.strip())
 
     @property
     def variable_keys(self) -> set[str]:

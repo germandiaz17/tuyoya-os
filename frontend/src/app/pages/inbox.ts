@@ -37,7 +37,13 @@ const STATE: Record<string, string> = { sent: 'enviado', delivered: 'entregado',
         </div>
         <div class="cl-filter"><app-traffic-filter [(value)]="traffic" [counts]="trafficCounts()" /></div>
         <div class="cl-body">
-          @if (convs() === null) {
+          @if (convsFailed()) {
+            <div class="empty-state" role="alert">
+              <b>No se pudieron cargar los chats</b>
+              <span>Revisa la conexión e inténtalo de nuevo.</span>
+              <button type="button" class="btn sm primary" (click)="refresh()">Reintentar</button>
+            </div>
+          } @else if (convs() === null) {
             @for (i of [1, 2, 3, 4, 5, 6]; track i) { <span class="skel row" style="height:62px"></span> }
           } @else if (!convs()!.length) {
             <div class="empty-state"><b>Sin conversaciones todavía</b><span>Cuando un cliente escriba por WhatsApp aparecerá aquí.</span></div>
@@ -328,6 +334,7 @@ export class Inbox implements OnInit, OnDestroy {
   protected productLabel = productLabel;
 
   convs = signal<Conversation[] | null>(null);
+  convsFailed = signal(false);
   thread = signal<Thread | null>(null);
   order = signal<OrderDetail | null>(null);
   phone = signal<string | null>(null);
@@ -417,7 +424,10 @@ export class Inbox implements OnInit, OnDestroy {
   }
 
   refresh() {
-    this.api.conversations().subscribe((c) => this.convs.set(c));
+    this.api.conversations().subscribe({
+      next: (c) => { this.convs.set(c); this.convsFailed.set(false); },
+      error: () => { if (this.convs() === null) this.convsFailed.set(true); },
+    });
     const phone = this.phone();
     if (!phone) return;
     this.api.thread(phone).subscribe({

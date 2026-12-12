@@ -9,7 +9,7 @@ notice to a customer (`enviar_aviso`) and confirm or cancel an order that has no
 (`cambiar_estado_pedido`). Every one of those actions is signed with the agent's name in the
 order history. They never publish anything: the owner does that.
 Invariants:
-- 17 tools (`@mcp.tool`); their descriptions are explicit and are what the agent reads.
+- 18 tools (`@mcp.tool`); their descriptions are explicit and are what the agent reads.
 - Orders are read-only for agents except the explicit actions above; shipped orders cannot
   be touched.
 Tests: tests/test_agent_orders.py, tests/test_board.py
@@ -454,6 +454,23 @@ async def ver_stock() -> dict[str, Any]:
 
     async with SessionLocal() as session:
         return await stock.assess(session, get_settings())
+
+
+@mcp.tool(description="Métricas reales del negocio por producto y en total (solo lectura): ventas "
+          "de Shopify, resultado de Dropi (entregados, devoluciones, en camino) y gasto de Meta, con "
+          "CPA efectivo, ganancia real y proyectada y un veredicto por producto. `desde` y `hasta` "
+          "(AAAA-MM-DD, hora de Bogotá); vacíos = últimos 7 días.")
+async def ver_metricas(desde: str = "", hasta: str = "") -> dict[str, Any]:
+    from app.services import metrics
+    from app.services.meta_ads import today_bogota
+
+    try:
+        start, end = metrics.parse_range(desde.strip() or None, hasta.strip() or None,
+                                         today_bogota())
+    except ValueError as exc:
+        raise BoardError(str(exc)) from exc
+    async with SessionLocal() as session:
+        return await metrics.compute(session, get_settings(), start, end)
 
 
 @mcp.tool(description="Lista los productos con su etapa y datos.")

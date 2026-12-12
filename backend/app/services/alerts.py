@@ -22,6 +22,7 @@ TITLES = {
     "whatsapp": "WhatsApp no está enviando mensajes",
     "shopify": "Shopify con problemas",
     "backup": "El respaldo diario de la base de datos falló",
+    "meta": "Meta Ads no está sincronizando el gasto",
     "dropi_wallet": "La wallet de Dropi no tiene saldo para crear pedidos",
 }
 ACTION_URL = "/integraciones"

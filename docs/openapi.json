@@ -25,6 +25,24 @@
         "title": "ActionIn",
         "type": "object"
       },
+      "CampaignAssignment": {
+        "properties": {
+          "product_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Clave de producto, «ignore» para excluirla, o null para quitar la regla",
+            "title": "Product Key"
+          }
+        },
+        "title": "CampaignAssignment",
+        "type": "object"
+      },
       "ConversationOut": {
         "description": "Inbox row: last message of a phone plus its latest order.",
         "properties": {
@@ -594,6 +612,8 @@
           "order_id": {
             "anyOf": [
               {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -2084,6 +2104,8 @@
             "name": "task_id",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Task Id",
               "type": "integer"
             }
@@ -2149,6 +2171,8 @@
             "name": "task_id",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Task Id",
               "type": "integer"
             }
@@ -2681,6 +2705,8 @@
             "name": "order_id",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Order Id",
               "type": "integer"
             }
@@ -3339,9 +3365,219 @@
         ]
       }
     },
+    "/api/metrics": {
+      "get": {
+        "description": "Ventas (Shopify), resultado (Dropi) y gasto (Meta) por producto y en total para el\nperíodo, con ganancia real y proyectada, CPA efectivo, campañas y serie diaria. Sin fechas:\nlos últimos 7 días incluyendo hoy.",
+        "operationId": "get_metrics_api_metrics_get",
+        "parameters": [
+          {
+            "description": "Primer día (AAAA-MM-DD, Bogotá)",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Primer día (AAAA-MM-DD, Bogotá)",
+              "title": "From"
+            }
+          },
+          {
+            "description": "Último día (AAAA-MM-DD, Bogotá)",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Último día (AAAA-MM-DD, Bogotá)",
+              "title": "To"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Metrics Api Metrics Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Token del panel ausente, inválido o vencido"
+          },
+          "422": {
+            "description": "Fechas inválidas"
+          }
+        },
+        "summary": "Obtener las métricas del negocio",
+        "tags": [
+          "metrics"
+        ]
+      }
+    },
+    "/api/metrics/campaigns/{campaign_id}": {
+      "put": {
+        "description": "Guarda a qué producto pertenece una campaña de Meta (`product_key`), la excluye con\n«ignore» o quita la regla con null (vuelve la asignación automática por nombre).",
+        "operationId": "assign_campaign_api_metrics_campaigns__campaign_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignAssignment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Assign Campaign Api Metrics Campaigns  Campaign Id  Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Token del panel ausente, inválido o vencido"
+          },
+          "422": {
+            "description": "Producto desconocido"
+          }
+        },
+        "summary": "Asignar una campaña a un producto",
+        "tags": [
+          "metrics"
+        ]
+      }
+    },
+    "/api/metrics/sync": {
+      "post": {
+        "description": "Encola el trabajo sync_meta_insights (uno por minuto como máximo) y responde sin esperar.",
+        "operationId": "sync_meta_api_metrics_sync_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Sync Meta Api Metrics Sync Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Token del panel ausente, inválido o vencido"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sincronizar Meta ahora",
+        "tags": [
+          "metrics"
+        ]
+      }
+    },
     "/api/orders": {
       "get": {
-        "description": "Newest first, optionally filtered by status and traffic light. limit is capped at 200.\n\nThe traffic light is computed from each order's events, so it filters in Python: `limit`\ncounts the orders that match, not the ones scanned.",
+        "description": "Newest first, optionally filtered by status and traffic light. limit: 1 to 200.\n\nThe traffic light is computed from each order's events, so it filters in Python: `limit`\ncounts the orders that match, not the ones scanned.",
         "operationId": "list_orders_api_orders_get",
         "parameters": [
           {
@@ -3387,6 +3623,8 @@
             "required": false,
             "schema": {
               "default": 50,
+              "maximum": 200,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -3563,6 +3801,8 @@
             "name": "order_id",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Order Id",
               "type": "integer"
             }
@@ -3618,7 +3858,7 @@
         ]
       },
       "patch": {
-        "description": "Edit customer or address fields and record an edited event.\n\nWhile the order is reviewable the rules run again and the matching WhatsApp job is queued.",
+        "description": "Edit customer or address fields and record an edited event.\n\nThe edit is stored with `edit_order`, so a later Shopify update does not undo it. While the\norder is reviewable the rules run again and the matching WhatsApp job is queued.\nRaises 409 from awaiting_guide on (shipped, delivered, returned, cancelled) and 422 for a\nnull or invalid phone.",
         "operationId": "patch_order_api_orders__order_id__patch",
         "parameters": [
           {
@@ -3626,6 +3866,8 @@
             "name": "order_id",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Order Id",
               "type": "integer"
             }
@@ -3674,6 +3916,9 @@
           "404": {
             "description": "Order not found"
           },
+          "409": {
+            "description": "Order already shipped or closed: its data is not editable"
+          },
           "422": {
             "description": "Invalid phone number"
           }
@@ -3694,6 +3939,8 @@
             "name": "order_id",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Order Id",
               "type": "integer"
             }
@@ -3772,6 +4019,8 @@
             "name": "order_id",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Order Id",
               "type": "integer"
             }
@@ -3852,6 +4101,8 @@
             "name": "order_id",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Order Id",
               "type": "integer"
             }
@@ -4401,7 +4652,7 @@
     },
     "/webhooks/dropi": {
       "post": {
-        "description": "Queue a debounced sweep_shipments (job id dropi-webhook, 20 s); the body is ignored.\n\nNeeds ?token= equal to DROPI_WEBHOOK_SECRET; fails closed while it is empty.",
+        "description": "Queue a debounced sweep_shipments (job id dropi-webhook:<20 s bucket>); the body is ignored.\n\nNeeds ?token= equal to DROPI_WEBHOOK_SECRET; fails closed while it is empty.",
         "operationId": "receive_webhooks_dropi_post",
         "parameters": [
           {
@@ -4676,6 +4927,10 @@
     {
       "description": "Stock thermometer: days of supplier stock left.",
       "name": "stock"
+    },
+    {
+      "description": "Métricas: ventas, resultado de Dropi y gasto de Meta.",
+      "name": "metrics"
     },
     {
       "description": "Connection checks for external services.",

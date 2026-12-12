@@ -278,3 +278,20 @@ async def test_summary_lists_orders_waiting_for_confirmation_in_dropi(client, se
     headers = {"Authorization": f"Bearer {create_token('key-test')}"}
     data = (await client.get("/api/orders/summary", headers=headers)).json()
     assert [o["id"] for o in data["attention"]] == [waiting]
+
+
+def test_yes_with_other_intent_is_not_a_fast_confirmation():
+    """QA A4: "si" plus cancel/return/change words, numbers or extras goes to the assistant."""
+    for text in ["si cancelo", "sí, cancelen el pedido", "si lo cancelo", "si mejor devuélvanlo",
+                 "si cambia la dirección", "si 3001234567", "si no", "si el domingo",
+                 "si ya no lo quiero", "si a otra direccion", "si pero cambiar la direccion",
+                 "sí quiero cancelar", "si, devuelvan el pedido"]:
+        assert intent(text) is None, text
+
+
+def test_natural_plain_confirmations_still_confirm():
+    for text in ["sí", "si señor", "sí claro", "dale", "listo sí", "claro que sí", "👍", "✅",
+                 "🆗", "Sí 👍", "si gracias", "si despacha ya", "de una", "por supuesto"]:
+        assert intent(text) == "confirm", text
+    for text in ["ok", "okay", "listo", "claro", "👎"]:
+        assert intent(text) is None, text

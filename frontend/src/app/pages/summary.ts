@@ -8,14 +8,14 @@
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
-import { Api, BoardTask, Order, StockProduct, Summary, Sweep, SweepItem } from '../api';
+import { Api, BoardTask, MetricsReport, Order, StockProduct, Summary, Sweep, SweepItem } from '../api';
 import { Icon } from '../icon';
 import { Onboarding } from '../onboarding';
 import { Notifications } from '../notifications';
 import { Palette } from '../palette';
 import { Theme } from '../theme';
 import { TRAFFIC_LABEL, TRAFFIC_LEVELS, TrafficDot } from '../traffic';
-import { DROPI_ORDERS_URL, GROUPS, daysText, runsOutText, stockTone, dropiNote, needsDropiConfirm, STATUS_LABEL, ago, firstName, fullDate, initials, money, productLabel, properName, step, today, tone } from '../ui';
+import { DROPI_ORDERS_URL, bogotaToday, shiftDay, GROUPS, daysText, runsOutText, stockTone, dropiNote, needsDropiConfirm, STATUS_LABEL, ago, firstName, fullDate, initials, money, productLabel, properName, step, today, tone } from '../ui';
 
 @Component({
   selector: 'app-summary',
@@ -170,6 +170,16 @@ import { DROPI_ORDERS_URL, GROUPS, daysText, runsOutText, stockTone, dropiNote, 
           </div>
 
           <aside class="hoy-side">
+            @if (numbers(); as n) {
+              <section class="stack">
+                <div class="sec-head"><h2>Hoy en números</h2><a routerLink="/metrics">Ver métricas</a></div>
+                <a class="card stats-mini" routerLink="/metrics">
+                  <div><span>Pedidos hoy</span><b>{{ n.orders }}</b></div>
+                  <div><span>Gasto hoy</span><b>{{ n.spend }}</b></div>
+                  <div><span>Ganancia real · 7 días</span><b [class.err]="n.loss">{{ n.profit }}</b></div>
+                </a>
+              </section>
+            }
             @if (stockAlerts().length) {
               <section class="stack">
                 <div class="sec-head"><h2>Stock</h2><a routerLink="/stock">Ver termómetro</a></div>
@@ -205,6 +215,9 @@ import { DROPI_ORDERS_URL, GROUPS, daysText, runsOutText, stockTone, dropiNote, 
                     }
                   }
                   @if (sweep().reminders_sent) { <p class="sub">Recordatorios de recogida enviados: {{ sweep().reminders_sent }}</p> }
+                } @else if (sweepFailed()) {
+                  <p class="sub err">No se pudo cargar el seguimiento de envíos.</p>
+                  <button type="button" class="btn sm primary" (click)="load()">Reintentar</button>
                 } @else {
                   <p class="sub">Aún no se ha revisado ningún envío.</p>
                 }
@@ -228,6 +241,12 @@ import { DROPI_ORDERS_URL, GROUPS, daysText, runsOutText, stockTone, dropiNote, 
             <button class="link only-mobile logout" (click)="api.logout()"><app-icon name="logout" [size]="15" />Salir</button>
           </aside>
         </div>
+      } @else if (failed()) {
+        <div class="card empty-state" role="alert">
+          <b>No se pudo cargar el resumen</b>
+          <span>Revisa la conexión e inténtalo de nuevo.</span>
+          <button type="button" class="btn sm primary" (click)="load()">Reintentar</button>
+        </div>
       } @else {
         <div aria-busy="true" aria-label="Cargando" class="stack loading">
           <div class="stats">
@@ -244,6 +263,10 @@ import { DROPI_ORDERS_URL, GROUPS, daysText, runsOutText, stockTone, dropiNote, 
     </main>
   `,
   styles: [`
+    .stats-mini { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; color: var(--ink); font-weight: 400; }
+    .stats-mini div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .stats-mini span { font-size: 11.5px; color: var(--muted); }
+    .stats-mini b { font: 500 15px 'Geist Mono', ui-monospace, monospace; overflow-wrap: anywhere; }
     .search-btn { flex: 0 0 auto; min-width: 280px; justify-content: flex-start; text-align: left; font-weight: 400; font-size: 13px; }
     .search-btn:hover { background: var(--card); border-color: var(--line-strong); color: var(--muted); }
     .search-btn .grow { flex-direction: row; }
@@ -282,8 +305,21 @@ export class SummaryPage implements OnInit, OnDestroy {
   tasks = signal<BoardTask[]>([]);
   sweep = signal<Sweep>({});
   sweeping = signal(false);
+  failed = signal(false);
+  sweepFailed = signal(false);
   stock = signal<StockProduct[]>([]);
   private stockAt = 0;
+
+  /** "Hoy en números" card: today's orders and spend plus the 7-day real profit; null (hidden) if the call fails. */
+  private todayM = signal<MetricsReport | null>(null);
+  private weekM = signal<MetricsReport | null>(null);
+  private metricsAt = 0;
+  numbers = computed(() => {
+    const t = this.todayM()?.totals, w = this.weekM()?.totals;
+    if (!t || !w) return null;
+    const m = (v: number | null) => (v == null ? '—' : v < 0 ? '−' + money(-v) : money(v));
+    return { orders: t.orders ?? 0, spend: m(t.spend), profit: m(w.profit_real), loss: (w.profit_real ?? 0) < 0 };
+  });
 
   stockAlerts = computed(() => this.stock().filter((p) => p.level === 'risk' || p.level === 'critical' || p.level === 'out'));
 
@@ -318,6 +354,9 @@ export class SummaryPage implements OnInit, OnDestroy {
       { title: 'Novedades', items: s.incidents ?? [] },
       { title: 'Estancados', items: s.stalled ?? [] },
       { title: 'En oficina', items: s.at_office ?? [] },
+      { title: 'Sin guía hace días', items: s.awaiting_guide_stalled ?? [] },
+      { title: 'Devolviéndose', items: s.returning ?? [] },
+      { title: 'Novedad sin respuesta del cliente', items: s.novelty_unanswered ?? [] },
     ];
   }
 
@@ -348,10 +387,22 @@ export class SummaryPage implements OnInit, OnDestroy {
   }
 
   private load() {
-    this.api.summary().subscribe((d) => this.data.set(d));
-    this.api.orders().subscribe((o) => this.orders.set(o));
+    this.api.summary().subscribe({
+      next: (d) => { this.data.set(d); this.failed.set(false); },
+      error: () => this.failed.set(true),
+    });
+    this.api.orders().subscribe({ next: (o) => this.orders.set(o), error: () => this.failed.set(true) });
     this.api.board().subscribe((b) => this.tasks.set(b.items));
-    this.api.sweep().subscribe((d) => this.sweep.set(d));
+    this.api.sweep().subscribe({
+      next: (d) => { this.sweep.set(d); this.sweepFailed.set(false); },
+      error: () => this.sweepFailed.set(true),
+    });
+    if (Date.now() - this.metricsAt >= 60_000) {
+      this.metricsAt = Date.now();
+      const t = bogotaToday();
+      this.api.metrics(t, t).subscribe({ next: (r) => this.todayM.set(r), error: () => this.todayM.set(null) });
+      this.api.metrics(shiftDay(t, -6), t).subscribe({ next: (r) => this.weekM.set(r), error: () => this.weekM.set(null) });
+    }
     if (Date.now() - this.stockAt >= 60_000) {
       this.stockAt = Date.now();
       this.api.stock().subscribe({ next: (r) => this.stock.set(r.products ?? []), error: () => this.stock.set([]) });

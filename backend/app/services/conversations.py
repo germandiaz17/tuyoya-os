@@ -40,13 +40,25 @@ ASSISTED = (
     OrderStatus.CONFIRMED,
     *SHIPPING,
 )
-# Free text that clearly means "yes, I want it": "si", "ok si lo necesito", "dale", "confirmo".
-YES_LEAD = re.compile(
-    r"^(?:(?:ok|okay|oki|listo|claro|bueno|pues)\s+)*"
-    r"(?:si+|sip|sisas|dale|confirmo|asi es|tal cual|correcto|esta bien|de acuerdo|perfecto"
-    r"|exacto|todo bien|todo correcto)\b"
-)
-YES_ALONE = {"dale", "de una", "listo dale", "claro que si", "por supuesto", "confirmado"}
+# Fast YES path: a plain affirmative only. Every word must come from a closed vocabulary, so
+# "si cancelo", "si cambia la direccion" or "si 3001234567" fall through to the assistant.
+YES_CORE = {
+    "si", "sii", "siii", "siiii", "siiiii", "sip", "sisas", "dale", "confirmo", "confirmado",
+    "correcto", "perfecto", "exacto", "afirmativo", "seguro",
+}
+YES_ALONE = {"de una", "por supuesto", "claro que si", "listo dale", "con gusto"}
+YES_LEADS = {"ok", "okay", "oki", "listo", "claro", "bueno", "pues", "vale"}
+YES_FILLER = {
+    "senor", "senora", "gracias", "muchas", "por", "favor", "que", "de", "una", "lo", "la",
+    "necesito", "nesecito", "quiero", "asi", "es", "tal", "cual", "esta", "bien", "acuerdo",
+    "todo", "correcto", "supuesto", "despacha", "despachelo", "enviar", "envielo", "ya",
+    "confirmo", "dale", "perfecto", "exacto", "mi", "pedido", "el",
+}
+YES_PHRASES = ("asi es", "tal cual", "esta bien", "de acuerdo", "todo bien", "todo correcto")
+YES_STARTS = {"asi", "tal", "esta", "de", "todo"}
+YES_EMOJI = "👍✅🆗👌🙏"
+_EMOJI_RE = re.compile(f"[{YES_EMOJI}\uFE0F\U0001F3FB-\U0001F3FF]")
+MAX_YES_WORDS = 6
 NOT_A_CLEAR_YES = {
     "no", "pero", "cuando", "cuanto", "cuantos", "donde", "como", "que", "porque", "cambiar",
     "cambio", "otra", "otro", "otras", "otros", "antes", "despues", "mañana", "manana", "hoy",
@@ -123,14 +135,22 @@ def ack_text(order: Order, kind: str) -> str:
 
 
 def _clear_yes(text: str) -> bool:
-    """A short affirmative with no question, condition or negation ("Ok si lo nesecito")."""
+    """A plain affirmative: only whitelisted words, no question, number or extra content."""
     if "?" in text or "¿" in text:
         return False
-    words = re.sub(r"[^a-z0-9ñ ]+", " ", fold(text).replace("ñ", "n")).split()
-    if not words or len(words) > 7 or NOT_A_CLEAR_YES & set(words):
+    has_emoji = bool(_EMOJI_RE.search(text))
+    rest = _EMOJI_RE.sub(" ", text)
+    words = re.sub(r"[^a-z0-9ñ ]+", " ", fold(rest).replace("ñ", "n")).split()
+    if not words:
+        return has_emoji
+    if " ".join(words) in YES_ALONE:
+        return True
+    if len(words) > MAX_YES_WORDS or not set(words) <= (YES_CORE | YES_LEADS | YES_FILLER):
         return False
     phrase = " ".join(words)
-    return phrase in YES_ALONE or bool(YES_LEAD.match(phrase))
+    if "no" in words or not (set(words) & YES_CORE or any(p in phrase for p in YES_PHRASES)):
+        return False
+    return words[0] in YES_CORE | YES_LEADS | YES_STARTS
 
 
 def intent(text: str) -> str | None:

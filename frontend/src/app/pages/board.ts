@@ -115,7 +115,21 @@ const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCa
             </div>
           </div>
 
-          @if (!loaded()) {
+          @if (detailFailed() !== null) {
+            <div class="card empty-state" role="alert">
+              <b>No se pudo abrir la tarea</b>
+              <span>Revisa la conexión e inténtalo de nuevo.</span>
+              <button type="button" class="btn sm primary" (click)="retryDetail()">Reintentar</button>
+            </div>
+          }
+          @if (failed()) {
+            <div class="card empty-state" role="alert">
+              <app-icon name="board" [size]="20" />
+              <b>No se pudo cargar el tablero</b>
+              <span>Revisa la conexión e inténtalo de nuevo.</span>
+              <button type="button" class="btn sm primary" (click)="load()">Reintentar</button>
+            </div>
+          } @else if (!loaded()) {
             <div class="kanban" aria-busy="true" aria-label="Cargando tareas">
               @for (c of columns; track c) {
                 <div class="kcol">
@@ -287,6 +301,8 @@ export class Board implements OnInit {
   protected statuses = ALL_STATUSES;
   protected items = signal<BoardTask[]>([]);
   protected loaded = signal(false);
+  protected failed = signal(false);
+  protected detailFailed = signal<number | null>(null);
   protected detail = signal<BoardTask | null>(null);
   protected msg = signal('');
   protected err = signal(false);
@@ -328,9 +344,10 @@ export class Board implements OnInit {
   gateText(g: number) { return `Puerta ${g} · ${GATE[g] ?? ''}`.trim(); }
 
   load() {
+    this.failed.set(false);
     this.api.board().subscribe({
       next: (b) => { this.items.set(b.items); this.loaded.set(true); },
-      error: () => this.loaded.set(true),
+      error: () => this.failed.set(true),
     });
   }
 
@@ -342,7 +359,15 @@ export class Board implements OnInit {
   close() { this.router.navigate([], { queryParams: {} }); }
   private fetch(id: number) {
     this.msg.set('');
-    this.api.task(id).subscribe((t) => { this.detail.set(t); window.scrollTo({ top: 0 }); });
+    this.detailFailed.set(null);
+    this.api.task(id).subscribe({
+      next: (t) => { this.detail.set(t); window.scrollTo({ top: 0 }); },
+      error: () => this.detailFailed.set(id),
+    });
+  }
+  retryDetail() {
+    const id = this.detailFailed();
+    if (id !== null) this.fetch(id);
   }
 
   decide(status: string) {

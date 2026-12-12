@@ -128,7 +128,21 @@ interface Step { title: string; when: string; bad: boolean; }
             </div>
           </div>
 
-          @if (!loaded()) {
+          @if (detailFailed() !== null) {
+            <div class="card empty-state" role="alert">
+              <b>No se pudo abrir el pedido</b>
+              <span>Revisa la conexión e inténtalo de nuevo.</span>
+              <button type="button" class="btn sm primary" (click)="retryDetail()">Reintentar</button>
+            </div>
+          }
+          @if (failed()) {
+            <div class="card empty-state" role="alert">
+              <app-icon name="box" [size]="20" />
+              <b>No se pudieron cargar los pedidos</b>
+              <span>Revisa la conexión e inténtalo de nuevo.</span>
+              <button type="button" class="btn sm primary" (click)="load()">Reintentar</button>
+            </div>
+          } @else if (!loaded()) {
             <div class="skels" aria-busy="true" aria-label="Cargando pedidos">
               @for (i of skeletons; track i) { <span class="skel row"></span> }
             </div>
@@ -351,6 +365,8 @@ export class Orders implements OnInit, OnDestroy {
 
   all = signal<Order[]>([]);
   loaded = signal(false);
+  failed = signal(false);
+  detailFailed = signal<number | null>(null);
   detail = signal<OrderDetail | null>(null);
   filter = signal('');
   traffic = signal<TrafficFilterValue>('');
@@ -476,7 +492,11 @@ export class Orders implements OnInit, OnDestroy {
   load() {
     const f = this.filter();
     const status = f && !f.startsWith('g:') ? f : undefined;
-    this.api.orders(status).subscribe((o) => { this.all.set(o); this.loaded.set(true); });
+    this.failed.set(false);
+    this.api.orders(status).subscribe({
+      next: (o) => { this.all.set(o); this.loaded.set(true); },
+      error: () => this.failed.set(true),
+    });
   }
   setProduct(v: string) {
     this.product.set(v);
@@ -499,7 +519,15 @@ export class Orders implements OnInit, OnDestroy {
     this.router.navigate([], { queryParams: { id: null }, queryParamsHandling: 'merge' });
   }
   private fetch(id: number) {
-    this.api.order(id).subscribe((d) => { this.show(d); window.scrollTo({ top: 0 }); });
+    this.detailFailed.set(null);
+    this.api.order(id).subscribe({
+      next: (d) => { this.show(d); window.scrollTo({ top: 0 }); },
+      error: () => this.detailFailed.set(id),
+    });
+  }
+  retryDetail() {
+    const id = this.detailFailed();
+    if (id !== null) this.fetch(id);
   }
   private show(d: OrderDetail) {
     this.detail.set(d);

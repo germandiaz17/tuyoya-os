@@ -1,4 +1,4 @@
-"""Core data model: orders, their event log, messages, the settings table, the board and stock.
+"""Core data model: orders, events, messages, settings, the board, stock and ad spend.
 
 Why: the panel shows the full history of an order and the system is audited from it.
 Invariants:
@@ -10,7 +10,7 @@ Tests: tests/test_shipments.py, tests/test_shopify_webhook.py
 """
 
 import enum
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -18,6 +18,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -318,3 +319,32 @@ class StockSnapshot(Base):
     label: Mapped[str] = mapped_column(String(120), default="")
     stock: Mapped[int] = mapped_column(Integer)
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AdSpendDaily(Base):
+    """Meta ad insights of one campaign on one day (Bogotá date), in COP and counts.
+
+    One row per (day, campaign_id); the sync upserts the last days because Meta revises them.
+    Read by `app.services.metrics`. Reach summed across days over-counts (it is approximate).
+    """
+
+    __tablename__ = "ad_spend_daily"
+    __table_args__ = (
+        UniqueConstraint("day", "campaign_id", name="uq_ad_spend_daily_day_campaign"),
+        Index("ix_ad_spend_daily_day", "day"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(Date)
+    campaign_id: Mapped[str] = mapped_column(String(40))
+    campaign_name: Mapped[str] = mapped_column(String(200), default="")
+    spend: Mapped[int] = mapped_column(Integer, default=0)  # COP
+    impressions: Mapped[int] = mapped_column(Integer, default=0)
+    reach: Mapped[int] = mapped_column(Integer, default=0)
+    clicks: Mapped[int] = mapped_column(Integer, default=0)
+    link_clicks: Mapped[int] = mapped_column(Integer, default=0)
+    landing_views: Mapped[int] = mapped_column(Integer, default=0)
+    checkouts: Mapped[int] = mapped_column(Integer, default=0)
+    meta_purchases: Mapped[int] = mapped_column(Integer, default=0)
+    meta_purchase_value: Mapped[int] = mapped_column(Integer, default=0)  # COP
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

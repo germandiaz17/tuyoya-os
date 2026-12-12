@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.api.params import ListLimit, RowId
 from app.config import Settings, get_settings
 from app.db import get_session
 from app.models import Order, OrderStatus
@@ -28,7 +29,7 @@ from app.services.dropi_status import CONFIRM_IN_DROPI
 from app.services.notices import NoticeError
 from app.services.notices import send_notice as send_owner_notice
 from app.services.novelty import duplicate_reason, is_duplicate_link
-from app.services.orders import add_event, set_status
+from app.services.orders import add_event, edit_order, set_status
 from app.services.review import REVIEWABLE, review
 from app.services.shopify import normalize_phone
 from app.services.templates import _BY_NAME, OWNER_NOTICES
@@ -94,10 +95,10 @@ class OrderDetailOut(OrderOut):
 async def list_orders(
     status: OrderStatus | None = None,
     traffic: Literal["green", "yellow", "red"] | None = None,
-    limit: int = 50,
+    limit: ListLimit = 50,
     session: AsyncSession = Depends(get_session),
 ) -> list[Order]:
-    """Newest first, optionally filtered by status and traffic light. limit is capped at 200.
+    """Newest first, optionally filtered by status and traffic light. limit: 1 to 200.
 
     The traffic light is computed from each order's events, so it filters in Python: `limit`
     counts the orders that match, not the ones scanned.
@@ -105,7 +106,7 @@ async def list_orders(
     query = select(Order).options(selectinload(Order.events)).order_by(Order.id.desc())
     if status:
         query = query.where(Order.status == status)
-    cap = min(limit, 200)
+    cap = limit
     if traffic is None:
         return list((await session.execute(query.limit(cap))).scalars())
     rows = (await session.execute(query)).scalars()
@@ -249,13 +250,27 @@ async def notice_templates() -> list[NoticeTemplateOut]:
         404: {"description": "Order not found"},
     },
 )
-async def get_order(order_id: int, session: AsyncSession = Depends(get_session)) -> Order:
+async def get_order(order_id: RowId, session: AsyncSession = Depends(get_session)) -> Order:
     """One order with its append-only event log."""
     query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
     order = (await session.execute(query)).scalar_one_or_none()
     if order is None:
         raise HTTPException(status_code=404, detail="order not found")
     return order
+
+
+# From awaiting_guide on the order is in Dropi's hands (or closed): the panel cannot edit it.
+LOCKED_FOR_EDIT = (
+    OrderStatus.AWAITING_GUIDE,
+    OrderStatus.DISPATCHED,
+    OrderStatus.IN_TRANSIT,
+    OrderStatus.AT_OFFICE,
+    OrderStatus.INCIDENT,
+    OrderStatus.DELIVERED,
+    OrderStatus.RETURNING,
+    OrderStatus.RETURNED,
+    OrderStatus.CANCELLED,
+)
 
 
 class OrderPatch(BaseModel):
@@ -276,11 +291,12 @@ class OrderPatch(BaseModel):
     responses={
         401: {"description": "Missing, invalid or expired panel token"},
         404: {"description": "Order not found"},
+        409: {"description": "Order already shipped or closed: its data is not editable"},
         422: {"description": "Invalid phone number"},
     },
 )
 async def patch_order(
-    order_id: int,
+    order_id: RowId,
     body: OrderPatch,
     session: AsyncSession = Depends(get_session),
     queue: JobQueue = Depends(get_queue),
@@ -288,23 +304,39 @@ async def patch_order(
 ) -> Order:
     """Edit customer or address fields and record an edited event.
 
-    While the order is reviewable the rules run again and the matching WhatsApp job is queued.
+    The edit is stored with `edit_order`, so a later Shopify update does not undo it. While the
+    order is reviewable the rules run again and the matching WhatsApp job is queued.
+    Raises 409 from awaiting_guide on (shipped, delivered, returned, cancelled) and 422 for a
+    null or invalid phone.
     """
     query = select(Order).where(Order.id == order_id).options(selectinload(Order.events))
     order = (await session.execute(query)).scalar_one_or_none()
     if order is None:
         raise HTTPException(status_code=404, detail="order not found")
 
+    if order.status in LOCKED_FOR_EDIT:
+        raise HTTPException(
+            status_code=409, detail=f"el pedido está en estado {order.status}: no se editan datos"
+        )
+
     changes: dict[str, dict[str, str | None]] = {}
     for field, value in body.model_dump(exclude_unset=True).items():
-        new = normalize_phone(value) if field == "phone" else (value or "").strip()
-        if field == "phone" and value and new is None:
-            raise HTTPException(status_code=422, detail="teléfono no válido")
+        if field == "phone":
+            new = normalize_phone(value)
+            if new is None:  # null, empty or not a Colombian mobile
+                raise HTTPException(status_code=422, detail="teléfono no válido")
+        else:
+            new = (value or "").strip()
+            if not new and field != "address2":
+                continue  # only the barrio may be emptied; edit_order ignores the rest
         if new != getattr(order, field):
             changes[field] = {"from": getattr(order, field), "to": new}
-            setattr(order, field, new)
     if not changes:
         return order
+    edit_order(
+        order, {k: v["to"] for k, v in changes.items()}, "owner",
+        allow_empty=("address2",), log=False,
+    )
     add_event(order, "edited", "owner", {"changes": changes})
 
     followup = None
@@ -335,7 +367,7 @@ class ActionIn(BaseModel):
     },
 )
 async def order_action(
-    order_id: int,
+    order_id: RowId,
     body: ActionIn,
     session: AsyncSession = Depends(get_session),
     queue: JobQueue = Depends(get_queue),
@@ -413,7 +445,7 @@ def failed_in_dropi(order: Order) -> bool:
         409: {"description": "Order is not an exception from a Dropi failure, or already in Dropi"},
     },
 )
-async def retry_dropi(order_id: int, session: AsyncSession = Depends(get_session)) -> Order:
+async def retry_dropi(order_id: RowId, session: AsyncSession = Depends(get_session)) -> Order:
     """Put an order that Dropi refused back to confirmed so the worker creates it again.
 
     Only from exception, only without a Dropi id and only after a `dropi_create_failed`.
@@ -457,7 +489,7 @@ class NoticeIn(BaseModel):
     },
 )
 async def send_notice(
-    order_id: int,
+    order_id: RowId,
     body: NoticeIn,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),

@@ -36,6 +36,7 @@ export interface Summary { counts: Record<string, number>; attention: Order[]; t
 export interface SweepItem { order_id: number; name: string; customer: string; phone: string | null; city: string; status: string; days: number; tracking: string | null; risk?: boolean; }
 export interface Sweep {
   at?: string; configured?: boolean; incidents?: SweepItem[]; stalled?: SweepItem[]; at_office?: SweepItem[];
+  awaiting_guide_stalled?: SweepItem[]; returning?: SweepItem[]; novelty_unanswered?: SweepItem[];
   missing_in_dropi?: string[]; reminders_sent?: number; wallet?: { balance: number; low: boolean } | null;
 }
 export type OrderAction = 'confirm' | 'cancel' | 'resend_confirmation';
@@ -72,6 +73,35 @@ export interface StockProduct {
 export interface StockReport {
   taken_at: string | null; products: StockProduct[];
   thresholds: { watch_days: number; risk_days: number; critical_days: number; min_units: number };
+}
+
+/** Every metric of the contract is a number or null (null = denominator was 0 / no data). */
+export type MetricKey =
+  | 'spend' | 'impressions' | 'reach' | 'frequency' | 'clicks' | 'link_clicks' | 'landing_views' | 'checkouts'
+  | 'meta_purchases' | 'meta_purchase_value' | 'ctr' | 'cpm' | 'cpc' | 'meta_cpa' | 'meta_roas'
+  | 'orders' | 'cancelled' | 'revenue' | 'units' | 'aov' | 'shipped' | 'in_transit' | 'pending' | 'delivered'
+  | 'returned' | 'revenue_delivered' | 'cancel_rate' | 'effectiveness' | 'return_rate' | 'conversion_rate'
+  | 'cpa_order' | 'cpa_shipped' | 'cpa_delivered' | 'margin_delivered' | 'return_losses' | 'profit_real'
+  | 'profit_projected' | 'roas_real' | 'profit_per_delivered' | 'breakeven_cpa';
+export type MetricSet = Record<MetricKey, number | null>;
+export type Verdict = 'escalar' | 'mantener' | 'revisar' | 'sin datos';
+export type ProductMetrics = MetricSet & { key: string; name: string; verdict: Verdict; verdict_reason: string };
+export interface CampaignMetrics {
+  id: string; name: string; product_key: string | null; source: 'manual' | 'auto' | 'none'; spend: number;
+  impressions: number; link_clicks: number; meta_purchases: number; ctr: number | null; cpm: number | null; cpc: number | null; meta_cpa: number | null;
+}
+export interface DailyMetrics { date: string; spend: number; orders: number; delivered: number; returned: number; revenue: number; profit_real: number; }
+export interface MetricsReport {
+  period: { from: string; to: string; days: number };
+  sources: { meta_configured: boolean; meta_synced_at: string | null; dropi_synced_at: string | null; orders_last_at: string | null };
+  totals: MetricSet;
+  products: ProductMetrics[];
+  unassigned: { spend: number; campaigns: number };
+  campaigns: CampaignMetrics[];
+  daily: DailyMetrics[];
+  data_quality: { missing_cost_orders: number; estimated_freight_orders: number; unmapped_lines: number; warnings: string[] };
+  notes: string[];
+  product_keys: string[];
 }
 
 export interface Integration {
@@ -185,6 +215,13 @@ export class Api {
   runSweep() { return this.http.post('/api/sweeps/run', {}); }
   stock() { return this.http.get<StockReport>('/api/stock'); }
   refreshStock() { return this.http.post<{ queued: boolean }>('/api/stock/refresh', {}); }
+  metrics(from: string, to: string) { return this.http.get<MetricsReport>('/api/metrics', { params: { from, to } }); }
+  /** product_key: a product key, 'ignore', or null to remove the manual override. */
+  setCampaignProduct(id: string, productKey: string | null) {
+    return this.http.put<{ campaign_id: string; product_key: string | null; source: string }>(
+      `/api/metrics/campaigns/${encodeURIComponent(id)}`, { product_key: productKey });
+  }
+  syncMeta() { return this.http.post<{ queued: boolean }>('/api/metrics/sync', {}); }
   summary() { return this.http.get<Summary>('/api/orders/summary'); }
   action(id: number, action: OrderAction, note = '') {
     return this.http.post<OrderDetail>(`/api/orders/${id}/actions`, { action, note });

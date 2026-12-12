@@ -32,7 +32,7 @@ from app.config import Settings, get_settings
 from app.models import Message, MessageDirection, Order, OrderStatus
 from app.services.conversations import SHIPPING, note_shipping_reply
 from app.services.dropi_mcp import DropiMcpSession
-from app.services.orders import add_event, set_status
+from app.services.orders import add_event, edit_order, set_status
 from app.services.review import facts_of, missing_for, review
 from app.services.risk import assess, dropi_products
 from app.services.validation import Outcome, fold, validate
@@ -417,9 +417,13 @@ async def _actualizar_datos(ctx: ToolsCtx, args: dict[str, Any]) -> str:
         if column == "customer_name" and len(value.split()) < 2:
             continue  # never replace a name with a shorter one
         changes[column] = {"from": getattr(order, column), "to": value}
-        setattr(order, column, value)
     if not changes:
         return "no hubo cambios en los datos del pedido"
+    # Stored as a tuyos_edit so a later Shopify orders/updated does not overwrite the correction.
+    edit_order(
+        order, {k: v["to"] for k, v in changes.items()}, "assistant",
+        allow_empty=("address2",), log=False,
+    )
     add_event(order, "edited", "assistant", {"changes": changes})
     ctx.changes.update(changes)
     status = review(order, ctx.settings, source="assistant")

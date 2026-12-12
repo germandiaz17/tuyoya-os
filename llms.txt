@@ -4,11 +4,14 @@
 
 Facts that can be checked with a command (`make verify` recomputes the numbers):
 
-- Dropi MCP tools used in the production flow: <!-- metric:dropi_tools_production -->9<!-- /metric --> of <!-- metric:dropi_tools_referenced -->11<!-- /metric --> referenced in the code. `list_statuses` was used offline; `list_products` and `list_categories` exist only in the demo simulator.
+- Dropi MCP tools used in the production flow: <!-- metric:dropi_tools_production -->9<!-- /metric --> of <!-- metric:dropi_tools_referenced -->11<!-- /metric --> referenced in the code. `list_statuses` was used offline; `list_categories` exists only in the demo simulator. `list_products` is in production: with `get_stock` it feeds the stock thermometer, and it looks up product costs.
+- Stock thermometer: every 3 hours it reads the supplier's stock through the Dropi MCP and shows days of coverage per product and variation, run-out date, level (Sano, Atento, Riesgo, Crítico, Agotado) and a push alert on change. Stock is the supplier's and shared with every seller, so a percentage of initial stock would mislead.
+- Métricas: joins Shopify sales, Dropi outcomes and Meta Marketing API spend (hourly, read-only `ads_read` token) into real and projected profit, effective CPA and a verdict per product. Freight is the quote, not Dropi's wallet charge (the MCP has no wallet tool).
+- Egress: the fixed-IP SOCKS proxy to Dropi reconnects forever with backoff and has a healthcheck.
 - Before creating a Dropi order it searches the customer's orders with `list_orders`. A failed lookup never creates an order.
-- Backend tests: <!-- metric:tests_collected -->841<!-- /metric --> collected cases, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They need no network or secrets.
+- Backend tests: <!-- metric:tests_collected -->995<!-- /metric --> collected cases, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They need no network or secrets.
 - Frontend tests: <!-- metric:frontend_spec_files -->0<!-- /metric -->. The PWA is installable with Web Push but has no offline cache.
-- Not automated: confirming an order in Dropi and solving delivery incidents (the MCP has no tool for them), and business rules R6 to R11.
+- Not automated: confirming an order in Dropi and solving delivery incidents (the MCP has no tool for them), and business rules R8 to R11. Not available from the MCP: wallet movements (real freight) and stock history.
 - Demo without credentials: `make demo`, then http://localhost:8081 (password `demo`). WhatsApp, Shopify and Dropi writes are simulated.
 
 ## Start here
@@ -19,7 +22,7 @@ Facts that can be checked with a command (`make verify` recomputes the numbers):
 
 ## Docs
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): components, order state machine, sequence diagrams, errors, demo mode.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): components and crons, order state machine, sequence diagrams, errors, stock thermometer, metrics and Meta, egress, demo mode.
 - [docs/DECISIONS.md](docs/DECISIONS.md): design decisions with their evidence and tests.
 - [docs/TESTING.md](docs/TESTING.md): how to run the tests, test doubles, scenarios per file.
 - [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md): script of the demo video.
@@ -35,6 +38,9 @@ Facts that can be checked with a command (`make verify` recomputes the numbers):
 - [backend/app/services/shipments.py](backend/app/services/shipments.py): `apply_shipment`, the single entry point for shipment changes and customer notices.
 - [backend/app/services/validation.py](backend/app/services/validation.py): rules R1, R2 and R5.
 - [backend/app/services/mcp_oauth.py](backend/app/services/mcp_oauth.py): OAuth 2.1 with PKCE and dynamic client registration for Dropi's MCP.
+- [backend/app/services/stock.py](backend/app/services/stock.py): the stock thermometer (days of coverage, levels, push on change).
+- [backend/app/services/metrics.py](backend/app/services/metrics.py): real profit, CPA and verdicts from Shopify, Dropi and Meta; [backend/app/services/meta_ads.py](backend/app/services/meta_ads.py): the read-only Meta Marketing API client and hourly sync.
+- [scripts/egress-loop.sh](scripts/egress-loop.sh): the SOCKS tunnel that never exits and reconnects with backoff.
 - [backend/app/services/assistant.py](backend/app/services/assistant.py): the chat assistant and its tools.
 - [backend/app/services/demo_dropi.py](backend/app/services/demo_dropi.py): the Dropi simulator, placed under the MCP session layer.
 - [backend/app/agent_mcp.py](backend/app/agent_mcp.py): TuyOS's own MCP server for external agents.

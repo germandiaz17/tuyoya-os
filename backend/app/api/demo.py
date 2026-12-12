@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.orders import EventOut, OrderOut
+from app.api.params import INT32_MAX, RowId
 from app.auth import require_auth
 from app.config import Settings, get_settings
 from app.db import get_session
@@ -93,7 +94,7 @@ class NewOrderIn(BaseModel):
 class InboundIn(BaseModel):
     """Simulated customer message, addressed by order or by demo phone."""
     text: str = Field(min_length=1, max_length=500)
-    order_id: int | None = None
+    order_id: int | None = Field(default=None, ge=1, le=INT32_MAX)
     phone: str | None = None
 
 
@@ -480,7 +481,7 @@ async def inbound(
     },
 )
 async def dropi_advance(
-    order_id: int,
+    order_id: RowId,
     body: DropiAdvanceIn,
     session: AsyncSession = Depends(get_session),
     queue: JobQueue = Depends(get_queue),

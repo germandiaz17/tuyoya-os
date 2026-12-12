@@ -4,14 +4,15 @@ Pipeline: a new order is validated (R1, R2, R5) and ends as validated / needs_in
 Validated orders get the risk rules (R4, R3) and the WhatsApp confirmation template (respecting
 quiet hours); orders missing data get a request for it; customer replies are read by the chat
 assistant. Confirmed orders are linked or created in Dropi by `dispatch_confirmed`.
-Jobs (WorkerSettings.functions, 17): process_new_order, revalidate_order, revalidate_waiting,
+Jobs (WorkerSettings.functions, 18): process_new_order, revalidate_order, revalidate_waiting,
 send_confirmation, send_missing_info, remind_confirmation, answer_customer, send_ack,
 sweep_shipments, push_attention, dispatch_confirmed, send_auto_notice, sync_statuses,
-dropi_keepalive, follow_up_notices, check_health, stock_snapshot.
-Crons (10 entries): sweep_shipments at 08:00 and 19:30 Bogotá, push_attention and
+dropi_keepalive, follow_up_notices, check_health, stock_snapshot, sync_meta_insights.
+Crons (12 entries): sweep_shipments at 08:00 and 19:30 Bogotá, push_attention and
 dispatch_confirmed every minute, sync_statuses every 15 minutes, dropi_keepalive every 5
 minutes, revalidate_waiting hourly at minute 5, follow_up_notices hourly at minute 20, check_health
-every 10 minutes, stock_snapshot every 3 hours at minute 45.
+every 10 minutes, stock_snapshot every 3 hours at minute 45, sync_meta_insights hourly at minute 25,
+requeue_received every 5 minutes (orders stuck in RECEIVED).
 Invariants:
 - `list_orders` runs before every `create_order`: an existing Dropi order is linked, not created.
 - If Dropi cannot be asked (or errors), nothing is created and the next minute tries again.
@@ -28,10 +29,11 @@ tests/test_assistant.py, tests/test_worker_fallback.py
 """
 
 import logging
+import re
 import time
 from datetime import UTC, datetime, timedelta
 
-from arq import cron
+from arq import Retry, cron
 from arq.connections import RedisSettings
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -62,6 +64,7 @@ from app.services.health import check_health
 from app.services.orders import add_event, edit_order, set_status
 from app.services.push import notify_attention
 from app.services.reply_fallback import apply_reply
+from app.services.requeue import requeue_received
 from app.services.review import missing_for, review
 from app.services.risk import _national, assess, choose_carrier
 from app.services.schedule import next_send_time
@@ -71,6 +74,40 @@ from app.services.templates import CONFIRMATION, MISSING_INFO, REMINDER, get_tem
 from app.services.whatsapp import WhatsAppError, get_whatsapp
 
 log = logging.getLogger(__name__)
+
+
+WA_MAX_TRIES = 4
+WA_BACKOFF = (60, 300, 900)  # seconds before attempt 2, 3, 4
+_WA_HTTP = re.compile(r"HTTP (\d{3})")
+
+
+def _wa_auth_error(message: str) -> bool:
+    """401 or Meta error code 190 (expired / invalid access token)."""
+    return "HTTP 401" in message or bool(re.search(r"\b190\b", message))
+
+
+def _wa_transient(message: str) -> bool:
+    """5xx and 429 (and errors without a status) are worth retrying; other 4xx are not."""
+    found = _WA_HTTP.search(message)
+    if found is None:
+        return True
+    code = int(found.group(1))
+    return code >= 500 or code in (408, 429)
+
+
+async def _send_failed(ctx: dict, exc: WhatsAppError) -> None:
+    """A WhatsApp send failed: alert on auth errors, retry transient ones (bounded), else raise."""
+    message = str(exc)
+    if _wa_auth_error(message):
+        await raise_alert(
+            "whatsapp",
+            "WhatsApp rechazó el token (401/190): renuévalo para que salgan los mensajes",
+        )
+        raise exc
+    tries = int(ctx.get("job_try", 1) or 1)
+    if _wa_transient(message) and tries < WA_MAX_TRIES:
+        raise Retry(defer=WA_BACKOFF[min(tries, len(WA_BACKOFF)) - 1]) from exc
+    raise exc
 
 
 async def _follow_up(ctx: dict, order_id: int, status: OrderStatus, tag: str = "") -> None:
@@ -212,7 +249,7 @@ async def send_missing_info(ctx: dict, order_id: int) -> str:
         except WhatsAppError as exc:
             add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
             await session.commit()
-            raise
+            await _send_failed(ctx, exc)
         session.add(
             Message(
                 order_id=order.id,
@@ -298,7 +335,7 @@ async def send_confirmation(ctx: dict, order_id: int, immediate: bool = False) -
         except WhatsAppError as exc:
             add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
             await session.commit()
-            raise
+            await _send_failed(ctx, exc)
         session.add(
             Message(
                 order_id=order.id,
@@ -406,7 +443,7 @@ async def remind_confirmation(ctx: dict, order_id: int, step: int) -> str:
         except WhatsAppError as exc:
             add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
             await session.commit()
-            raise
+            await _send_failed(ctx, exc)
         session.add(
             Message(
                 order_id=order.id,
@@ -589,7 +626,7 @@ async def answer_customer(ctx: dict, order_id: int, message_id: int) -> str:
         except WhatsAppError as exc:
             add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
             await session.commit()
-            raise
+            await _send_failed(ctx, exc)
         session.add(
             Message(
                 order_id=order.id,
@@ -622,7 +659,7 @@ async def send_ack(ctx: dict, order_id: int, kind: str) -> str:
         except WhatsAppError as exc:
             add_event(order, "whatsapp_send_failed", "system", {"error": str(exc)})
             await session.commit()
-            raise
+            await _send_failed(ctx, exc)
         session.add(
             Message(
                 order_id=order.id,
@@ -713,6 +750,30 @@ async def stock_snapshot(ctx: dict) -> str:
             session, settings, await stock.assess(session, settings)
         )
     log.info("stock_snapshot: %s rows, %s notified", rows, len(notified))
+    return "ok"
+
+
+async def sync_meta_insights(ctx: dict) -> str:
+    """Hourly (and on demand): copy Meta's ad spend and delivery per campaign and day into
+    `ad_spend_daily`. Not configured: "skipped", quietly. A failure is logged and raised as the
+    "meta" alert (never the token); success clears the alert."""
+    from app.services import meta_ads
+
+    settings = get_settings()
+    if not settings.meta_configured:
+        return "skipped"
+    async with SessionLocal() as session:
+        try:
+            rows = await meta_ads.sync(session, settings)
+        except Exception as exc:  # noqa: BLE001 - Meta down must not retry-storm the worker
+            await session.rollback()
+            text = (str(exc) if isinstance(exc, meta_ads.MetaAdsError)
+                    else f"Error inesperado al leer Meta ({type(exc).__name__})")
+            log.warning("sync_meta_insights: %s", safe_error(text))
+            await raise_alert("meta", safe_error(text, 200), settings=settings)
+            return "error"
+    await clear_alert("meta")
+    log.info("sync_meta_insights: %s rows", rows)
     return "ok"
 
 
@@ -897,6 +958,186 @@ async def _carrier_for(order: Order, dropi, settings, assessed: dict) -> int | s
     return quote.carrier_id
 
 
+async def _dispatch_one(session, dropi, settings, order: Order,
+                        queued: list[tuple[int, str, str]]) -> int:
+    """Link or create one confirmed order in Dropi. Returns 1 when it was linked or created."""
+    count = 0
+    if _waiting_to_retry(order):
+        return count  # backing off after a transient failure: no calls, no trace
+    phone = _national(order.phone)
+    started = time.monotonic()
+    try:
+        existing = await dropi.find_orders(phone, order.customer_name)
+    except DropiAuthError as exc:
+        _auth_failed(order, f"error: {exc}", "list_orders", {"phone": phone[-4:]},
+                     started, str(exc))
+        return count
+    except Exception as exc:  # noqa: BLE001
+        # Cannot tell whether it exists: do not create (duplicates); try again next minute.
+        last = order.events[-1] if order.events else None
+        if not (last and last.type == "tool_call" and not last.data.get("ok", True)):
+            _trace(order, "list_orders", {"phone": phone[-4:]}, f"error: {exc}", False,
+                   started)
+        return count
+    _trace(order, "list_orders", {"phone": phone[-4:]},
+           f"{len(existing)} pedido(s) recientes del cliente", True, started)
+    if existing:
+        live = [o for o in existing if classify(o.status) != OrderStatus.CANCELLED]
+        await session.flush()  # earlier links of this run must be visible below
+        linked = await _linked_ids(session, order.id)
+        free = [o for o in live if o.dropi_id not in linked]
+        if free:
+            notices = _link(order, free[0])
+            queued += [(order.id, template, reason) for template, reason in notices]
+            count += 1
+        elif live:
+            # Every live Dropi order of this customer already belongs to another order.
+            other = linked[live[0].dropi_id]
+            set_status(
+                order,
+                OrderStatus.EXCEPTION,
+                f"posible duplicado de {other} (Dropi {live[0].dropi_id}): "
+                "decide si se crea",
+            )
+        else:
+            set_status(
+                order,
+                OrderStatus.EXCEPTION,
+                f"el pedido {existing[0].dropi_id} está cancelado en Dropi: "
+                "revisa antes de crear otro",
+            )
+        return count
+
+    assessed = next(
+        (e.data for e in reversed(order.events) if e.type == "risk_assessed"), {}
+    )
+    hold = _risk_hold(order)
+    if hold:
+        set_status(order, OrderStatus.EXCEPTION,
+                   f"{hold} · el cliente ya confirmó: decide si se despacha"[:255])
+        return count
+    try:
+        carrier_id = await _carrier_for(order, dropi, settings, assessed)
+    except (DropiUnavailable, DropiAuthError) as exc:
+        # Dropi down for a moment: no exception, the next minute quotes again.
+        log.warning("order %s: quote failed, retrying: %s", order.id, exc)
+        return count
+    if isinstance(carrier_id, str):
+        set_status(
+            order,
+            OrderStatus.EXCEPTION,
+            f"no se pudo elegir transportadora: {carrier_id}; "
+            "revisa la ciudad y vuelve a confirmar"[:255],
+        )
+        return count
+    request = build_request(order, settings, carrier_id)
+    if isinstance(request, str):
+        set_status(order, OrderStatus.EXCEPTION, f"no se pudo crear en Dropi: {request}")
+        return count
+    started = time.monotonic()
+    # The full request goes into the trace so a rejection can be replayed exactly.
+    args = {
+        "shop_order_number": request.shop_order_number, "city": request.city,
+        "department": request.department, "name": request.name,
+        "surname": request.surname, "address": request.address,
+        "carrier_id": request.carrier_id,
+        "products": request.products, "total": request.total_order,
+    }
+    try:
+        result = await dropi.create_order(request)
+    except DropiAuthError as exc:
+        _auth_failed(order, f"error: {exc}", "create_order", args, started, str(exc))
+        return count
+    except DropiUnavailable as exc:
+        # Did Dropi create it before the connection broke? The next attempt asks
+        # list_orders first and links it instead of creating a duplicate.
+        attempt = len(_create_retries(order)) + 1
+        error = safe_error(str(exc), 300)
+        _trace(order, "create_order", args, f"error: {exc}", False, started, error=str(exc))
+        if attempt < CREATE_MAX_ATTEMPTS:
+            retry_after = _now() + CREATE_BACKOFF[min(attempt, len(CREATE_BACKOFF)) - 1]
+            add_event(order, "dropi_create_retry", "system", {
+                "attempt": attempt, "max": CREATE_MAX_ATTEMPTS, "error": error,
+                "retry_after": retry_after.isoformat()})
+        else:
+            add_event(order, "dropi_create_failed", "system", {
+                "kind": "transient", "attempts": attempt, "error": error,
+                "detail": error})
+            set_status(
+                order,
+                OrderStatus.EXCEPTION,
+                f"Dropi no respondió tras {CREATE_MAX_ATTEMPTS} intentos: "
+                "verifica en Dropi que no exista antes de repetir",
+            )
+        return count
+    except DropiNoFunds as exc:
+        detail = exc.detail or safe_error(str(exc), 500)
+        _trace(order, "create_order", args, f"error: {exc}", False, started, error=detail)
+        add_event(order, "dropi_create_failed", "system", {
+            "kind": "no_funds", "error": str(exc)[:200], "detail": detail,
+            "minimum": exc.minimum})
+        need = f" (mínimo ${exc.minimum:,})".replace(",", ".") if exc.minimum else ""
+        set_status(
+            order,
+            OrderStatus.EXCEPTION,
+            f"Dropi sin saldo en la wallet{need}: recárgala y vuelve a confirmar",
+        )
+        await raise_alert(
+            "dropi_wallet",
+            f"Dropi pide saldo en la wallet{need} para crear {order.shopify_name}",
+            settings=settings,
+        )
+        return count
+    except DropiRejected as exc:
+        detail = exc.detail or safe_error(str(exc), 500)
+        _trace(order, "create_order", args, f"error: {exc}", False, started, error=detail)
+        attempt = len(_create_retries(order)) + 1
+        if _opaque_rejection(detail) and attempt < CREATE_MAX_ATTEMPTS:
+            # "core rejected" gives no reason and has come and gone with Dropi's own
+            # hiccups: try again on its own before asking the owner (nothing was created).
+            retry_after = _now() + CREATE_BACKOFF[min(attempt, len(CREATE_BACKOFF)) - 1]
+            add_event(order, "dropi_create_retry", "system", {
+                "attempt": attempt, "max": CREATE_MAX_ATTEMPTS,
+                "error": safe_error(detail, 300), "retry_after": retry_after.isoformat()})
+            return count
+        add_event(order, "dropi_create_failed", "system", {
+            "kind": "rejected", "error": str(exc)[:200], "detail": detail,
+            "attempts": attempt})
+        set_status(
+            order,
+            OrderStatus.EXCEPTION,
+            f"Dropi rechazó el pedido: {detail[:120]}. "
+            "Revisa datos (ciudad, producto, dirección) y vuelve a confirmar",
+        )
+        return count
+    except Exception as exc:  # noqa: BLE001
+        # The order may or may not exist in Dropi: never retry blindly (duplicates).
+        _trace(order, "create_order", args, f"error: {exc}", False, started,
+               error=str(exc))
+        add_event(order, "dropi_create_failed", "system", {
+            "kind": "unknown", "error": safe_error(str(exc), 300),
+            "detail": safe_error(str(exc), 500)})
+        set_status(
+            order,
+            OrderStatus.EXCEPTION,
+            "falló la creación en Dropi: verifica en Dropi que no exista antes de repetir",
+        )
+        return count
+    _trace(order, "create_order", args, f"pedido {result.dropi_id} creado", True, started)
+    await clear_alert("dropi_wallet")
+    order.dropi_order_id = result.dropi_id
+    chosen_name = next(
+        (e.data.get("carrier") for e in reversed(order.events)
+         if e.type == "carrier_selected"), None)
+    order.carrier = assessed.get("carrier") or chosen_name or order.carrier
+    add_event(order, "dropi_created", "dropi", {"dropi_id": result.dropi_id})
+    apply_shipment(
+        order, result.status or "PENDIENTE", dropi_id=result.dropi_id, source="dropi"
+    )
+    count += 1
+    return count
+
+
 async def dispatch_confirmed(ctx: dict) -> int:
     """Every minute: for each confirmed order, look for it in Dropi first (Shopify uploads orders
     on its own) and link it; create it only when it does not exist. Does nothing until Dropi is
@@ -914,180 +1155,31 @@ async def dispatch_confirmed(ctx: dict) -> int:
             .where(Order.status == OrderStatus.CONFIRMED, Order.dropi_order_id.is_(None))
             .options(selectinload(Order.events))
         )
-        for order in (await session.execute(query)).scalars():
-            if _waiting_to_retry(order):
-                continue  # backing off after a transient failure: no calls, no trace
-            phone = _national(order.phone)
-            started = time.monotonic()
+        ids = [o for o in (await session.execute(query.with_only_columns(Order.id))).scalars()]
+        for order_id in ids:
             try:
-                existing = await dropi.find_orders(phone, order.customer_name)
-            except DropiAuthError as exc:
-                _auth_failed(order, f"error: {exc}", "list_orders", {"phone": phone[-4:]},
-                             started, str(exc))
-                continue
+                order = (await session.execute(
+                    select(Order).where(Order.id == order_id).options(selectinload(Order.events))
+                )).scalar_one()
+                done += await _dispatch_one(session, dropi, settings, order, queued)
+                await session.commit()
             except Exception as exc:  # noqa: BLE001
-                # Cannot tell whether it exists: do not create (duplicates); try again next minute.
-                last = order.events[-1] if order.events else None
-                if not (last and last.type == "tool_call" and not last.data.get("ok", True)):
-                    _trace(order, "list_orders", {"phone": phone[-4:]}, f"error: {exc}", False,
-                           started)
-                continue
-            _trace(order, "list_orders", {"phone": phone[-4:]},
-                   f"{len(existing)} pedido(s) recientes del cliente", True, started)
-            if existing:
-                live = [o for o in existing if classify(o.status) != OrderStatus.CANCELLED]
-                await session.flush()  # earlier links of this run must be visible below
-                linked = await _linked_ids(session, order.id)
-                free = [o for o in live if o.dropi_id not in linked]
-                if free:
-                    notices = _link(order, free[0])
-                    queued += [(order.id, template, reason) for template, reason in notices]
-                    done += 1
-                elif live:
-                    # Every live Dropi order of this customer already belongs to another order.
-                    other = linked[live[0].dropi_id]
+                # One bad order must not block the others (or roll back their traces).
+                log.exception("dispatch_confirmed: order %s failed", order_id)
+                await session.rollback()
+                broken = (await session.execute(
+                    select(Order).where(Order.id == order_id).options(selectinload(Order.events))
+                )).scalar_one_or_none()
+                if broken is not None:
+                    add_event(broken, "dropi_create_failed", "system", {
+                        "kind": "internal", "error": safe_error(str(exc), 300)})
                     set_status(
-                        order,
+                        broken,
                         OrderStatus.EXCEPTION,
-                        f"posible duplicado de {other} (Dropi {live[0].dropi_id}): "
-                        "decide si se crea",
+                        "error interno al despachar: revisa los datos del pedido "
+                        "(productos, precios) y vuelve a confirmar",
                     )
-                else:
-                    set_status(
-                        order,
-                        OrderStatus.EXCEPTION,
-                        f"el pedido {existing[0].dropi_id} está cancelado en Dropi: "
-                        "revisa antes de crear otro",
-                    )
-                continue
-
-            assessed = next(
-                (e.data for e in reversed(order.events) if e.type == "risk_assessed"), {}
-            )
-            hold = _risk_hold(order)
-            if hold:
-                set_status(order, OrderStatus.EXCEPTION,
-                           f"{hold} · el cliente ya confirmó: decide si se despacha"[:255])
-                continue
-            try:
-                carrier_id = await _carrier_for(order, dropi, settings, assessed)
-            except (DropiUnavailable, DropiAuthError) as exc:
-                # Dropi down for a moment: no exception, the next minute quotes again.
-                log.warning("order %s: quote failed, retrying: %s", order.id, exc)
-                continue
-            if isinstance(carrier_id, str):
-                set_status(
-                    order,
-                    OrderStatus.EXCEPTION,
-                    f"no se pudo elegir transportadora: {carrier_id}; "
-                    "revisa la ciudad y vuelve a confirmar"[:255],
-                )
-                continue
-            request = build_request(order, settings, carrier_id)
-            if isinstance(request, str):
-                set_status(order, OrderStatus.EXCEPTION, f"no se pudo crear en Dropi: {request}")
-                continue
-            started = time.monotonic()
-            # The full request goes into the trace so a rejection can be replayed exactly.
-            args = {
-                "shop_order_number": request.shop_order_number, "city": request.city,
-                "department": request.department, "name": request.name,
-                "surname": request.surname, "address": request.address,
-                "carrier_id": request.carrier_id,
-                "products": request.products, "total": request.total_order,
-            }
-            try:
-                result = await dropi.create_order(request)
-            except DropiAuthError as exc:
-                _auth_failed(order, f"error: {exc}", "create_order", args, started, str(exc))
-                continue
-            except DropiUnavailable as exc:
-                # Did Dropi create it before the connection broke? The next attempt asks
-                # list_orders first and links it instead of creating a duplicate.
-                attempt = len(_create_retries(order)) + 1
-                error = safe_error(str(exc), 300)
-                _trace(order, "create_order", args, f"error: {exc}", False, started, error=str(exc))
-                if attempt < CREATE_MAX_ATTEMPTS:
-                    retry_after = _now() + CREATE_BACKOFF[min(attempt, len(CREATE_BACKOFF)) - 1]
-                    add_event(order, "dropi_create_retry", "system", {
-                        "attempt": attempt, "max": CREATE_MAX_ATTEMPTS, "error": error,
-                        "retry_after": retry_after.isoformat()})
-                else:
-                    add_event(order, "dropi_create_failed", "system", {
-                        "kind": "transient", "attempts": attempt, "error": error,
-                        "detail": error})
-                    set_status(
-                        order,
-                        OrderStatus.EXCEPTION,
-                        f"Dropi no respondió tras {CREATE_MAX_ATTEMPTS} intentos: "
-                        "verifica en Dropi que no exista antes de repetir",
-                    )
-                continue
-            except DropiNoFunds as exc:
-                detail = exc.detail or safe_error(str(exc), 500)
-                _trace(order, "create_order", args, f"error: {exc}", False, started, error=detail)
-                add_event(order, "dropi_create_failed", "system", {
-                    "kind": "no_funds", "error": str(exc)[:200], "detail": detail,
-                    "minimum": exc.minimum})
-                need = f" (mínimo ${exc.minimum:,})".replace(",", ".") if exc.minimum else ""
-                set_status(
-                    order,
-                    OrderStatus.EXCEPTION,
-                    f"Dropi sin saldo en la wallet{need}: recárgala y vuelve a confirmar",
-                )
-                await raise_alert(
-                    "dropi_wallet",
-                    f"Dropi pide saldo en la wallet{need} para crear {order.shopify_name}",
-                    settings=settings,
-                )
-                continue
-            except DropiRejected as exc:
-                detail = exc.detail or safe_error(str(exc), 500)
-                _trace(order, "create_order", args, f"error: {exc}", False, started, error=detail)
-                attempt = len(_create_retries(order)) + 1
-                if _opaque_rejection(detail) and attempt < CREATE_MAX_ATTEMPTS:
-                    # "core rejected" gives no reason and has come and gone with Dropi's own
-                    # hiccups: try again on its own before asking the owner (nothing was created).
-                    retry_after = _now() + CREATE_BACKOFF[min(attempt, len(CREATE_BACKOFF)) - 1]
-                    add_event(order, "dropi_create_retry", "system", {
-                        "attempt": attempt, "max": CREATE_MAX_ATTEMPTS,
-                        "error": safe_error(detail, 300), "retry_after": retry_after.isoformat()})
-                    continue
-                add_event(order, "dropi_create_failed", "system", {
-                    "kind": "rejected", "error": str(exc)[:200], "detail": detail,
-                    "attempts": attempt})
-                set_status(
-                    order,
-                    OrderStatus.EXCEPTION,
-                    f"Dropi rechazó el pedido: {detail[:120]}. "
-                    "Revisa datos (ciudad, producto, dirección) y vuelve a confirmar",
-                )
-                continue
-            except Exception as exc:  # noqa: BLE001
-                # The order may or may not exist in Dropi: never retry blindly (duplicates).
-                _trace(order, "create_order", args, f"error: {exc}", False, started,
-                       error=str(exc))
-                add_event(order, "dropi_create_failed", "system", {
-                    "kind": "unknown", "error": safe_error(str(exc), 300),
-                    "detail": safe_error(str(exc), 500)})
-                set_status(
-                    order,
-                    OrderStatus.EXCEPTION,
-                    "falló la creación en Dropi: verifica en Dropi que no exista antes de repetir",
-                )
-                continue
-            _trace(order, "create_order", args, f"pedido {result.dropi_id} creado", True, started)
-            await clear_alert("dropi_wallet")
-            order.dropi_order_id = result.dropi_id
-            chosen_name = next(
-                (e.data.get("carrier") for e in reversed(order.events)
-                 if e.type == "carrier_selected"), None)
-            order.carrier = assessed.get("carrier") or chosen_name or order.carrier
-            add_event(order, "dropi_created", "dropi", {"dropi_id": result.dropi_id})
-            apply_shipment(
-                order, result.status or "PENDIENTE", dropi_id=result.dropi_id, source="dropi"
-            )
-            done += 1
+                    await session.commit()
         await session.commit()
     if settings.sync_auto_notices:
         await _queue_notices(ctx, queued)
@@ -1151,18 +1243,22 @@ class WorkerSettings:
         follow_up_notices,
         check_health,
         stock_snapshot,
+        sync_meta_insights,
     ]
     # 08:00 and 19:30 Bogotá (UTC-5, no daylight saving) = 13:00 and 00:30 UTC.
     cron_jobs = [
         cron(sweep_shipments, name="sweep_morning", hour=13, minute=0),
         cron(sweep_shipments, name="sweep_evening", hour=0, minute=30),
         cron(push_attention, name="push_attention", second=0),
+        cron(requeue_received, name="requeue_received",
+             minute={2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57}, second=15),
         cron(dispatch_confirmed, name="dispatch_confirmed", second=30),
         cron(revalidate_waiting, name="revalidate_waiting", minute=5, second=40),
         cron(sync_statuses, name="sync_statuses", minute={0, 15, 30, 45}, second=10),
         cron(dropi_keepalive, name="dropi_keepalive", minute=set(range(0, 60, 5)), second=20),
         cron(follow_up_notices, name="follow_up_notices", minute=20, second=50),
         cron(check_health, name="check_health", minute={0, 10, 20, 30, 40, 50}, second=5),
+        cron(sync_meta_insights, name="sync_meta_insights", minute=25, second=45),
         cron(stock_snapshot, name="stock_snapshot", hour={0, 3, 6, 9, 12, 15, 18, 21}, minute=45,
              second=15),
     ]

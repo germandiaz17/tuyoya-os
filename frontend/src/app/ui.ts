@@ -214,3 +214,14 @@ export function runsOutText(date: string | null | undefined, out = false): strin
   const txt = day.toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\./g, '').replace(',', '');
   return `se agota aprox. el ${txt}`;
 }
+
+/** Today as YYYY-MM-DD in Bogotá (the calendar the backend uses for periods). */
+export function bogotaToday(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+/** Adds `n` calendar days to a YYYY-MM-DD string (pure calendar math, no timezone involved). */
+export function shiftDay(iso: string, n: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}

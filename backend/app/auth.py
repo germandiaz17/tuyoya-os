@@ -30,7 +30,7 @@ def verify_token(token: str, secret: str, now: float | None = None) -> bool:
     if not secret or "." not in token:
         return False
     payload, signature = token.rsplit(".", 1)
-    if not hmac.compare_digest(signature, _sign(payload, secret)):
+    if not hmac.compare_digest(signature.encode(), _sign(payload, secret).encode()):
         return False
     try:
         _, expires = base64.urlsafe_b64decode(payload.encode()).decode().split(":")

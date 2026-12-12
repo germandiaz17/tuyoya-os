@@ -29,6 +29,7 @@ ALERT_KEYS = {
     "anthropic": "assistant",
     "shopify": "shopify",
     "backup": "backup",
+    "meta_ads": "meta",
 }
 BACKUP_OK_HOURS = 26
 BACKUP_DOWN_HOURS = 50
@@ -108,15 +109,25 @@ async def _whatsapp(session: AsyncSession, settings: Settings, now: datetime) ->
         )
     ).all()
     failed = [r for r in rows if r.status == "failed"]
-    if rows and rows[0].status == "failed" and len(failed) >= 2:
+    # Sends the API refused never became a Message: they only leave a whatsapp_send_failed event.
+    send_errors = (
+        await session.execute(
+            select(func.count())
+            .select_from(OrderEvent)
+            .where(OrderEvent.type == "whatsapp_send_failed", OrderEvent.created_at >= now - WINDOW)
+        )
+    ).scalar_one()
+    total = len(failed) + send_errors
+    last_ok = bool(rows) and rows[0].status != "failed"
+    if total >= 2 and not (last_ok and not send_errors):
         return _item(
             "whatsapp", "WhatsApp", "down",
-            f"Fallan los envíos: {len(failed)} mensajes con error en las últimas 2 h", now,
+            f"Fallan los envíos: {total} mensajes con error en las últimas 2 h", now,
         )
-    if failed:
+    if total:
         return _item(
             "whatsapp", "WhatsApp", "warn",
-            f"{len(failed)} mensaje(s) con error en las últimas 2 h", now,
+            f"{total} mensaje(s) con error en las últimas 2 h", now,
         )
     return _item("whatsapp", "WhatsApp", "ok", "Envíos sin errores", now)
 
@@ -170,6 +181,29 @@ async def _shopify(session: AsyncSession, settings: Settings, now: datetime) -> 
     return _item("shopify", "Shopify", "ok", f"Último pedido recibido {_ago(last, now)}", now)
 
 
+META_FRESH_HOURS = 3
+
+
+async def _meta_ads(session: AsyncSession, settings: Settings, now: datetime) -> dict[str, Any]:
+    """Meta Ads: configured, and the hourly insights sync finished less than 3 h ago."""
+    name = "Meta Ads"
+    if settings.demo_mode and not settings.meta_configured:
+        return _item("meta_ads", name, "ok", "Simulado (modo demo)", now)
+    if not settings.meta_configured:
+        return _item("meta_ads", name, "warn", "Sin configurar: falta META_ADS_TOKEN", now)
+    row = await session.get(Setting, "meta_synced_at")
+    try:
+        last = _aware(datetime.fromisoformat(str((row.value or {}).get("at")))) if row else None
+    except ValueError:
+        last = None
+    if last is None:
+        return _item("meta_ads", name, "warn", "Configurado; aún no sincroniza el gasto", now)
+    detail = f"Último gasto sincronizado {_ago(last, now)}"
+    if now - last >= timedelta(hours=META_FRESH_HOURS):
+        return _item("meta_ads", name, "down", detail, now)
+    return _item("meta_ads", name, "ok", detail, now)
+
+
 def _backup(settings: Settings, now: datetime) -> dict[str, Any]:
     """Daily pg_dump written by the `backup` service: last_backup.json in `backup_dir`."""
     name = "Respaldo diario"
@@ -209,7 +243,7 @@ def _backup(settings: Settings, now: datetime) -> dict[str, Any]:
 async def check_integrations(
     session: AsyncSession, settings: Settings | None = None, now: datetime | None = None
 ) -> list[dict[str, Any]]:
-    """Status of Dropi, WhatsApp, Anthropic, Shopify and the daily backup (what is recorded)."""
+    """Status of Dropi, WhatsApp, Anthropic, Shopify, Meta Ads and the daily backup."""
     settings = settings or get_settings()
     now = now or datetime.now(UTC)
     return [
@@ -217,6 +251,7 @@ async def check_integrations(
         await _whatsapp(session, settings, now),
         await _anthropic(session, settings, now),
         await _shopify(session, settings, now),
+        await _meta_ads(session, settings, now),
         _backup(settings, now),
     ]
 

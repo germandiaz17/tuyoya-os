@@ -4,7 +4,7 @@ Este documento explica cómo correr las pruebas del backend, con qué dobles cor
 
 ## Resumen
 
-- <!-- metric:tests_collected -->841<!-- /metric --> casos recolectados en <!-- metric:test_files -->51<!-- /metric --> archivos de `backend/tests/`.
+- <!-- metric:tests_collected -->995<!-- /metric --> casos recolectados en <!-- metric:test_files -->55<!-- /metric --> archivos de `backend/tests/`.
 - <!-- metric:classifier_cases -->188<!-- /metric --> de esos casos son un solo test parametrizado (`tests/test_dropi_status.py::test_every_dropi_status_is_classified_or_informational`): uno por cada línea del fixture `backend/tests/fixtures/dropi_statuses.txt`, que son los textos de estado reales de Dropi. No son 188 escenarios distintos: es una sola comprobación repetida sobre cada texto.
 - Los tests no usan red ni secretos. La base es SQLite en memoria; en producción es Postgres.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> archivos de prueba. El frontend solo se comprueba compilando (`make build`).
@@ -64,7 +64,7 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 | `tests/test_ack.py` | 4 | El acuse de confirmación se encola una sola vez; un texto libre no lo envía. |
 | `tests/test_agent_orders.py` | 8 | Acciones de agentes sobre pedidos: aviso una sola vez, solo plantillas del dueño, cancelar solo antes del envío, no tocar pedidos despachados, ediciones. |
 | `tests/test_assistant.py` | 18 | Asistente de chat: respuesta a texto libre, datos completados, confirmación por texto, cancelación pasa a una persona, tope de 6 rondas, texto de respaldo. |
-| `tests/test_assistant_tools.py` | 15 | Herramientas del asistente: cotizar, estado del envío, confirmar con reglas de riesgo, pasar a humano, herramientas de Dropi solo con el MCP conectado. |
+| `tests/test_assistant_tools.py` | 17 | Herramientas del asistente: cotizar, estado del envío, confirmar con reglas de riesgo, pasar a humano, herramientas de Dropi solo con el MCP conectado; un «sí» con cancelar, devolver, cambiar o un número no confirma. |
 | `tests/test_auth.py` | 4 | Token firmado y manipulado, rutas protegidas, inicio de sesión correcto e incorrecto. |
 | `tests/test_board.py` | 5 | Tablero de tareas y servidor MCP de agentes: flujo con puerta de aprobación, nombre obligatorio, endpoint oculto sin token. |
 | `tests/test_backup_health.py` | 6 | Respaldo diario: verde si el último respaldo salió bien hace menos de 26 h, amarillo sin respaldos o viejo, rojo si falló o tiene más de 50 h; alerta con clave propia. |
@@ -81,21 +81,25 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 | `tests/test_dispatch_mcp.py` | 7 | Anti-duplicados del despacho: vincula en vez de crear, crea si no hay nada, la búsqueda fallida nunca crea (excepción o error de herramienta), solo cancelados va al dueño. |
 | `tests/test_dropi_alerts.py` | 5 | Alertas de integración: se guarda y notifica una vez, el push se repite a las 6 horas, limpiar, refresco OAuth muerto. |
 | `tests/test_dropi_http.py` | 12 | Cliente heredado de la API de Integraciones: cuerpo documentado, errores, cotización, DANE de origen. |
-| `tests/test_dropi_mcp.py` | 32 | Cliente MCP: parser TOON de cada herramienta, `structuredContent`, renovación en 401, errores de transporte, ciudad y departamento, cotización, creación, búsqueda por teléfono y nombre. |
+| `tests/test_dropi_mcp.py` | 32 | Cliente MCP: parser TOON de cada herramienta (tablas, objetos anidados y listas de objetos), `structuredContent`, renovación en 401, errores de transporte, ciudad y departamento, cotización, creación, búsqueda por teléfono y nombre. |
 | `tests/test_followups.py` | 10 | Seguimiento automático: reenvío de la plantilla de novedad u oficina a las 24 h sin respuesta (una vez, máximo 2), alerta al dueño a las 48 h, se detiene si el cliente responde. |
 | `tests/test_dropi_status.py` | 208 | Clasificador de estados: un caso por cada texto real del fixture (188) y las pruebas de normalización, variantes con codificación rota y desconocidos. |
 | `tests/test_dropi_sync.py` | 17 | Sincronización de estados y vínculo de pedidos de Dropi: estados cerrados, `PENDIENTE CONFIRMACION`, avisos una vez por cambio, no vincular un pedido de otro. |
 | `tests/test_health.py` | 9 | Salud de integraciones: Anthropic sin crédito en rojo y recuperado, alerta una sola vez y se limpia, WhatsApp, Dropi y el endpoint. |
 | `tests/test_integrations.py` | 23 | OAuth 2.1 del MCP de Dropi (descubrimiento, registro, PKCE, refresco), endpoints de Integraciones del panel, alertas y prueba de conexión. |
+| `tests/test_meta_ads.py` | 14 | Cliente de la API de Meta (Marketing API insights): parámetros de la consulta, paginación, gasto decimal a pesos enteros, acciones de compra, checkout y landing (pixel primero), errores en español, el token nunca en errores ni en los logs, sincronización con respaldo de 90 días y luego 3, sin escribir si Meta falla. |
+| `tests/test_metrics.py` | 66 | Módulo de métricas: cada estado de pedido en un grupo, división de pedidos mixtos por línea sin mezclar productos, costo y flete (real o estimado), ganancia real y proyectada y CPA de equilibrio calculados a mano, porcentajes de 0 a 100, cohorte por fecha de Bogotá, asignación de campañas (manual, automática, sin asignar, ignorar), gasto sin asignar restado en el total, divisiones por cero en null, API (contrato, validación del PUT, sincronización), trabajo del worker, salud de Meta, herramienta del agente y semilla de la demo. |
 | `tests/test_mcp_errors.py` | 12 | Errores tipados: `safe_error`, jerarquía, error JSON-RPC sin reintento, timeout y red, 401, errores de cotización, huella. |
 | `tests/test_mcp_oauth_keepalive.py` | 2 | Durabilidad de la sesión de Dropi: errores transitorios no la desconectan y el margen de renovación es de 10 minutos. |
 | `tests/test_notices.py` | 4 | Catálogo y envío manual de avisos de novedad. |
 | `tests/test_novelty.py` | 53 | Novedades de entrega: clasificar la respuesta del cliente, acción siguiente, texto de caso CAS, duplicados, API y agentes. |
-| `tests/test_openapi_docs.py` | 51 | Cada operación de la API tiene resumen y descripción, y `docs/openapi.json` coincide con la especificación generada. |
+| `tests/test_openapi_docs.py` | 54 | Cada operación de la API tiene resumen y descripción, y `docs/openapi.json` coincide con la especificación generada. |
 | `tests/test_order_actions.py` | 7 | Acciones del dueño: resumen, confirmar (también desde excepción), cancelar, reenviar confirmación, retiro en oficina. |
 | `tests/test_order_trace.py` | 2 | Historial MCP: el detalle del pedido trae cada llamada a Dropi con sus datos. |
 | `tests/test_product_variations.py` | 5 | Productos con variaciones: el SKU como variación, el total pagado, producto desconocido. |
 | `tests/test_push.py` | 6 | Notificaciones Web Push: llaves, una vez por llegada, suscripciones muertas, sin llaves. |
+| `tests/test_qa_ingest.py` | 52 | Fallas de ingesta (QA): correcciones del panel y del asistente sobreviven a `orders/updated`, PATCH rechaza pedidos despachados o cerrados y teléfono nulo, entrega de Shopify no se pierde si falla el encolado (recibo borrado y barrido `requeue_received`), cancelación en Shopify, cubeta de `job_id` de Dropi, teléfonos solo móviles colombianos, firmas no ASCII dan 401, límites 422 y cuerpos firmados malformados. |
+| `tests/test_qa_worker.py` | 17 | Fallas del worker (QA): envío de WhatsApp con reintento acotado y alerta por 401/190, salud cuenta `whatsapp_send_failed`, un pedido con datos rotos no frena el despacho, producto variable sin variación no se cotiza ni se crea, stock que Dropi dejó de listar pasa a «sin datos». |
 | `tests/test_reanswer.py` | 5 | Volver a responder: encola al asistente para el último mensaje sin respuesta; 409 si ya tiene respuesta, fuera de la ventana de 24 h o pedido cerrado; 404 sin pedido o sin mensaje. |
 | `tests/test_reminders.py` | 5 | Recordatorios de confirmación: programación, envío, omisión si el cliente escribió, horario silencioso, escalada final. |
 | `tests/test_retry_dropi.py` | 6 | Botón Reintentar en Dropi: de excepción a confirmado, 409 si ya existe en Dropi o no falló en Dropi, 404. |
@@ -117,7 +121,9 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 
 - **Despacho y anti-duplicados:** vincular o crear, la búsqueda fallida nunca crea, reintentos con espera, rechazo, sesión caída (`tests/test_dispatch_mcp.py`, `tests/test_risk_dispatch.py`, `tests/test_dropi_sync.py`).
 - **Riesgo:** R4 con tope y factor configurables, R3 por probabilidad de devolución, sin cobertura, error de cotización o de huella con advertencia (`tests/test_risk_dispatch.py`).
-- **Cliente MCP de Dropi:** parser TOON, `structuredContent`, ciudades, cotización, errores tipados (`tests/test_dropi_mcp.py`, `tests/test_mcp_errors.py`).
+- **Cliente MCP de Dropi:** parser TOON (incluidas las listas de objetos de `list_products`), `structuredContent`, ciudades, cotización, errores tipados (`tests/test_dropi_mcp.py`, `tests/test_mcp_errors.py`, `tests/test_stock.py`).
+- **Termómetro de stock:** caída del stock sin reposiciones, niveles, ventas propias y pedidos pendientes, variaciones, fecha de agotamiento, avisos una sola vez, API y trabajo del worker (`tests/test_stock.py`).
+- **Métricas y Meta:** cliente de Meta con transporte falso (paginación, acciones de compra, el token nunca en errores ni en registros), cada estado del pedido en un grupo, división de pedidos mixtos, ganancia real y proyectada calculadas a mano, cohorte por fecha de Bogotá, asignación de campañas, salud y alerta de Meta, herramienta de agente (`tests/test_meta_ads.py`, `tests/test_metrics.py`).
 - **Estados de Dropi:** clasificador, normalización, sincronización, avisos (`tests/test_dropi_status.py`, `tests/test_dropi_sync.py`, `tests/test_shipments.py`, `tests/test_sweep.py`).
 - **Entrada de pedidos:** webhook de Shopify con firma, duplicados y pedidos de prueba; validación R1, R2 y R5 (`tests/test_shopify_webhook.py`, `tests/test_validation.py`).
 - **WhatsApp y asistente:** firma, botones, horario silencioso, plantillas, recordatorios, asistente con herramientas (`tests/test_whatsapp.py`, `tests/test_templates.py`, `tests/test_reminders.py`, `tests/test_assistant.py`, `tests/test_assistant_tools.py`).
@@ -126,6 +132,9 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 
 ## Lo que no hay
 
-- No hay pruebas del frontend: no existe ningún archivo `*.spec.ts`.
+- No hay pruebas del frontend: no existe ningún archivo `*.spec.ts`; las páginas Stock y Métricas solo se comprueban compilando.
+- No hay pruebas contra la API real de Meta ni contra stock real de Dropi: el cliente de Meta usa un transporte HTTP falso y el stock sale de respuestas TOON de ejemplo.
+- No hay prueba automatizada del túnel `egress` (`scripts/egress-loop.sh`, `docker-compose.yml`): necesita Docker, red y un VPS.
+- La herramienta de agente `ver_stock` no tiene un test propio; usa la misma función que `GET /api/stock`.
 - No hay pruebas de integración contra el MCP real de Dropi, ni contra Postgres, Redis o WhatsApp.
 - No hay medición de cobertura en este repositorio.

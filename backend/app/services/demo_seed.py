@@ -219,6 +219,49 @@ async def seed_stock(now: datetime | None = None) -> int:
         return rows
 
 
+# Fourteen days of Meta spend for the demo: (campaign id, name, spend per day, impressions per day).
+# "Aspiradora" matches no product on purpose, so the page shows unassigned spend.
+AD_SEED: list[tuple[str, str, int, int]] = [
+    ("120000000000001", "CAMPAÑA - CREMA CANDELA", 42000, 9800),
+    ("120000000000002", "CAMPAÑA_BLOOM_demo", 30000, 7200),
+    ("120000000000003", "OLLA_FREIDORA", 24000, 5600),
+    ("120000000000004", "C01 · Lanzamiento · Aspiradora", 12000, 3000),
+]
+
+
+async def seed_ad_spend(now: datetime | None = None) -> int:
+    """Fourteen days of ad spend per demo campaign (idempotent), so the Métricas page shows
+    real-looking numbers offline. Numbers vary by day with a fixed pattern (no randomness)."""
+    from app.models import AdSpendDaily
+    from app.services.meta_ads import SYNCED_KEY, today_bogota
+
+    now = now or datetime.now(UTC)
+    today = today_bogota(now)
+    async with _factory()() as session:
+        if (await session.execute(select(AdSpendDaily.id).limit(1))).first():
+            return 0
+        rows = 0
+        for n, (cid, name, spend, impressions) in enumerate(AD_SEED):
+            for back in range(14):
+                factor = 0.8 + 0.1 * ((back * 3 + n) % 5)  # 0.8 .. 1.2
+                shown = round(impressions * factor)
+                links = round(shown * 0.018)
+                purchases = round(links * 0.05)
+                session.add(AdSpendDaily(
+                    day=today - timedelta(days=back), campaign_id=cid, campaign_name=name,
+                    spend=round(spend * factor), impressions=shown, reach=round(shown * 0.7),
+                    clicks=round(shown * 0.03), link_clicks=links,
+                    landing_views=round(links * 0.8), checkouts=round(links * 0.12),
+                    meta_purchases=purchases, meta_purchase_value=purchases * 70000,
+                    synced_at=now,
+                ))
+                rows += 1
+        if await session.get(Setting, SYNCED_KEY) is None:
+            session.add(Setting(key=SYNCED_KEY, value={"at": now.isoformat()}))
+        await session.commit()
+        return rows
+
+
 def _factory():
     import app.db as db
 
@@ -239,6 +282,7 @@ async def seed(queue: JobQueue | None = None) -> dict:
     """Create the demo orders by running the real flow. Does nothing if demo orders exist."""
     await seed_board()
     await seed_stock()
+    await seed_ad_spend()
     existing = await _statuses()
     if existing:
         return {"created": 0, "orders": existing}

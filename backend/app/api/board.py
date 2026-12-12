@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.params import RowId
 from app.db import get_session
 from app.services import board
 from app.services.board import OWNER, BoardError
@@ -107,7 +108,7 @@ async def create(body: TaskIn, session: AsyncSession = Depends(get_session)) -> 
         404: {"description": "Task not found"},
     },
 )
-async def detail(task_id: int, session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+async def detail(task_id: RowId, session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
     """One task with its comments."""
     try:
         task = await board.get_task(session, task_id)
@@ -125,7 +126,7 @@ async def detail(task_id: int, session: AsyncSession = Depends(get_session)) -> 
     },
 )
 async def patch(
-    task_id: int, body: TaskPatch, session: AsyncSession = Depends(get_session)
+    task_id: RowId, body: TaskPatch, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
     """Change the status or fields of a task as the owner, optionally adding a comment.
 

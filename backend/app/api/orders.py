@@ -29,6 +29,12 @@ from app.services.dropi_status import CONFIRM_IN_DROPI
 from app.services.notices import NoticeError
 from app.services.notices import send_notice as send_owner_notice
 from app.services.novelty import duplicate_reason, is_duplicate_link
+from app.services.order_actions import (
+    ActionError,
+    failed_in_dropi,  # noqa: F401  (re-exported)
+    resend_confirmation,
+)
+from app.services.order_actions import retry_dropi as retry_dropi_order
 from app.services.orders import add_event, edit_order, set_status
 from app.services.review import REVIEWABLE, review
 from app.services.shopify import normalize_phone
@@ -383,6 +389,12 @@ async def order_action(
     order = (await session.execute(query)).scalar_one_or_none()
     if order is None:
         raise HTTPException(status_code=404, detail="order not found")
+    if body.action == "resend_confirmation":
+        try:
+            await resend_confirmation(session, order, settings, queue, note=body.note.strip()[:255])
+        except ActionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        return order
     duplicate = None
     # An order the owner cancelled before it ever reached Dropi can be confirmed again (the
     # customer changed their mind or the cancel was a slip); closed orders stay closed.
@@ -400,40 +412,20 @@ async def order_action(
     note = body.note.strip()[:255]
     if duplicate is not None:
         note = duplicate_reason(duplicate, order)
-    enqueue = False
     if body.action == "cancel":
         set_status(order, OrderStatus.CANCELLED, note or "cancelado por el dueño", "owner")
     else:
-        # Both remaining actions need complete, valid data: run the rules first.
+        # Confirming needs complete, valid data: run the rules first.
         result = review(order, settings, source="owner")
         if result != OrderStatus.VALIDATED:
             await session.commit()
             raise HTTPException(
                 status_code=409, detail=f"datos incompletos o zona bloqueada: {order.status_reason}"
             )
-        if body.action == "confirm":
-            set_status(order, OrderStatus.CONFIRMED, note or "confirmado por el dueño", "owner")
-        else:
-            enqueue = True  # status stays validated; the worker sends the template
+        set_status(order, OrderStatus.CONFIRMED, note or "confirmado por el dueño", "owner")
     add_event(order, "owner_action", "owner", {"action": body.action, "note": note})
     await session.commit()
-
-    if enqueue:
-        job_id = f"send_confirmation:{order.id}:o{len(order.events)}"
-        await queue.enqueue("send_confirmation", order.id, job_id=job_id)
     return order
-
-
-def failed_in_dropi(order: Order) -> bool:
-    """True if the last thing that went wrong was a Dropi creation failure: a
-    `dropi_create_failed` event after the last time the order was confirmed."""
-    last_failed = last_confirmed = -1
-    for index, event in enumerate(order.events):
-        if event.type == "dropi_create_failed":
-            last_failed = index
-        elif event.type == "status_changed" and (event.data or {}).get("to") == "confirmed":
-            last_confirmed = index
-    return last_failed > last_confirmed
 
 
 @router.post(
@@ -457,14 +449,10 @@ async def retry_dropi(order_id: RowId, session: AsyncSession = Depends(get_sessi
     order = (await session.execute(query)).scalar_one_or_none()
     if order is None:
         raise HTTPException(status_code=404, detail="order not found")
-    if order.dropi_order_id:
-        raise HTTPException(status_code=409, detail="el pedido ya existe en Dropi")
-    if order.status != OrderStatus.EXCEPTION or not failed_in_dropi(order):
-        raise HTTPException(
-            status_code=409, detail="solo se reintenta un pedido en excepción por fallo en Dropi"
-        )
-    set_status(order, OrderStatus.CONFIRMED, "reintento en Dropi pedido por el dueño", "owner")
-    add_event(order, "owner_action", "owner", {"action": "retry_dropi", "note": ""})
+    try:
+        retry_dropi_order(order)
+    except ActionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     await session.commit()
     return order
 

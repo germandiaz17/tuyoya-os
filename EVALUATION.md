@@ -9,7 +9,7 @@
 - **Stock thermometer.** Every 3 hours it reads the supplier's stock through the Dropi MCP (`list_products` with `get_stock`) and shows days of coverage, run-out date and a level (Sano, Atento, Riesgo, Crítico, Agotado) per product and per variation, with a push alert when it gets worse. In dropshipping the stock belongs to the supplier and is shared with every seller, so "% of initial stock" would mislead.
 - **Métricas.** Joins Shopify sales, Dropi outcomes and Meta Marketing API spend (hourly, read-only `ads_read` token, least privilege) into real profit, effective CPA and a verdict per product, next to Meta's own numbers. Freight is the quote, not Dropi's wallet charge (the MCP has no wallet tool).
 - **Robust egress.** The fixed-IP SOCKS proxy to Dropi reconnects forever with backoff and has a healthcheck, after a real crash-loop incident.
-- Backend tests: <!-- metric:tests_collected -->1078<!-- /metric --> collected cases in <!-- metric:test_files -->56<!-- /metric --> files, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They run without network or secrets.
+- Backend tests: <!-- metric:tests_collected -->1091<!-- /metric --> collected cases in <!-- metric:test_files -->57<!-- /metric --> files, <!-- metric:classifier_cases -->188<!-- /metric --> of them one per real Dropi status text. They run without network or secrets.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> test files. The PWA is installable and receives Web Push, but has no offline cache.
 - Try it without credentials: `make demo` (two commands, section 2). Interactive API docs in the demo: http://127.0.0.1:8001/docs.
 - This file maps each claim to code, a test and a command. Numbers come from a script (`make verify`), not from memory.
@@ -87,7 +87,7 @@ Los criterios son los habituales en una evaluación de hackatón. Si el reglamen
 | Un solo clasificador traduce los textos de estado de Dropi a los <!-- metric:order_statuses -->16<!-- /metric --> estados de TuyOS, y un solo punto de entrada (`apply_shipment`) aplica el cambio. El fixture tiene <!-- metric:classifier_cases -->188<!-- /metric --> textos reales y hay un caso por cada uno. | `backend/app/services/dropi_status.py:classify`, `backend/app/services/shipments.py:apply_shipment` | `tests/test_dropi_status.py::test_every_dropi_status_is_classified_or_informational`, `tests/test_dropi_status.py::test_broken_encoding_variants` | `pytest tests/test_dropi_status.py -q` |
 | El simulador de Dropi está en la capa de sesión MCP: el código de producción (`McpDropi`, el parser TOON, las reglas, el despacho) corre igual en la demo. | `backend/app/services/demo_dropi.py:DemoMcpSession` | `tests/test_demo_dropi.py::test_every_tool_answers_in_toon_that_parses`, `tests/test_demo_dropi.py::test_create_and_get_order_through_the_real_client` | `pytest tests/test_demo_dropi.py -q` |
 | En modo híbrido (con un MCP real conectado) las consultas van al Dropi real y los pedidos siguen simulados. | `backend/app/services/demo_dropi.py:DemoMcpSession` | `tests/test_demo_dropi.py::test_hybrid_routing_sends_lookups_to_the_real_mcp_but_never_orders` | `pytest tests/test_demo_dropi.py -q` |
-| TuyOS expone su propio servidor MCP (<!-- metric:agent_mcp_tools -->19<!-- /metric --> herramientas) para agentes de IA, detrás de un token en la ruta. Incluye `ver_stock` (termómetro), `ver_metricas` y `ver_transportadoras` (solo lectura). | `backend/app/agent_mcp.py:AgentGate` | `tests/test_board.py::test_agent_task_flow_and_gate`, `tests/test_board.py::test_agent_endpoint_hidden_without_token` | `pytest tests/test_board.py tests/test_agent_orders.py -q` |
+| TuyOS expone su propio servidor MCP (<!-- metric:agent_mcp_tools -->22<!-- /metric --> herramientas) para agentes de IA, detrás de un token en la ruta. Incluye `ver_stock` (termómetro), `ver_metricas` y `ver_transportadoras` (solo lectura), más `pendientes` y `brief_diario` (revisión barata para el agente proactivo) y `reintentar` (solo con aprobación del dueño). | `backend/app/agent_mcp.py:AgentGate` | `tests/test_board.py::test_agent_task_flow_and_gate`, `tests/test_board.py::test_agent_endpoint_hidden_without_token` | `pytest tests/test_board.py tests/test_agent_orders.py -q` |
 | **Termómetro de stock.** Días de cobertura = (stock − unidades de pedidos propios aún no en Dropi) ÷ la mayor entre la caída del stock del proveedor por día (las reposiciones no cuentan) y las ventas propias por día. Da la fecha de agotamiento (Bogotá) y un nivel con umbrales y un piso de unidades. En un producto variable manda el peor nivel entre el producto y sus variaciones vendidas. | `backend/app/services/stock.py:assess`, `backend/app/services/stock.py:drawdown_per_day`, `backend/app/services/stock.py:level_for` | `tests/test_stock.py::test_drawdown_ignores_restocks`, `tests/test_stock.py::test_level_thresholds`, `tests/test_stock.py::test_market_speed_and_days_left`, `tests/test_stock.py::test_own_sales_and_pending_units`, `tests/test_stock.py::test_variable_product_total_and_weak_variation`, `tests/test_stock.py::test_runs_out_on_uses_bogota_dates` | `pytest tests/test_stock.py -q` |
 | **Métricas (centro de mando).** Une ventas de Shopify, resultado de Dropi y gasto de Meta por producto y en total: ganancia real (solo resultados cerrados) y proyectada, CPA por pedido, por despachado y por entregado, CPA de equilibrio, ROAS real y un veredicto escalar, mantener o revisar. Las métricas de Meta (CPM, CTR, CPC, frecuencia, CPA y ROAS de Meta) se ven al lado de las reales. | `backend/app/services/metrics.py:compute`, `backend/app/services/metrics.py:aggregate`, `backend/app/services/metrics.py:verdict` | `tests/test_metrics.py::test_candela_numbers_by_hand`, `tests/test_metrics.py::test_meta_side_of_a_product`, `tests/test_metrics.py::test_verdicts`, `tests/test_metrics.py::test_empty_database_gives_nulls_never_zero_divisions` | `pytest tests/test_metrics.py -q` |
 | **Atribución del gasto.** Cada campaña de Meta se carga al producto que anuncia: asignación manual, si no coincidencia de palabras del nombre (debe coincidir un solo producto), si no «sin asignar»; «ignorar» la excluye. El gasto sin asignar se resta de la ganancia total. Un pedido con varios productos se divide por línea. | `backend/app/services/metrics.py:campaign_key`, `backend/app/services/metrics.py:split_order`, `backend/app/api/metrics.py:assign_campaign` | `tests/test_metrics.py::test_manual_beats_auto_ignore_and_stale_overrides`, `tests/test_metrics.py::test_real_campaign_names_map_to_their_product`, `tests/test_metrics.py::test_totals_count_orders_once_and_subtract_unassigned_spend`, `tests/test_metrics.py::test_split_mixed_order_by_line_never_mixes_products`, `tests/test_metrics.py::test_put_override_validates_and_saves` | `pytest tests/test_metrics.py -q` |
@@ -193,16 +193,16 @@ Todas salen de comandos; `make verify` las recalcula y falla si algún valor de 
 
 | Métrica | Valor |
 |---|---|
-| Casos de prueba recolectados (`pytest --co -q`) | <!-- metric:tests_collected -->1078<!-- /metric --> |
-| Archivos de prueba del backend | <!-- metric:test_files -->56<!-- /metric --> |
+| Casos de prueba recolectados (`pytest --co -q`) | <!-- metric:tests_collected -->1091<!-- /metric --> |
+| Archivos de prueba del backend | <!-- metric:test_files -->57<!-- /metric --> |
 | Casos del clasificador de estados (dentro del total anterior) | <!-- metric:classifier_cases -->188<!-- /metric --> |
-| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->17143<!-- /metric --> |
-| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->11057<!-- /metric --> |
+| Líneas de Python en `backend/app` | <!-- metric:py_app_lines -->17722<!-- /metric --> |
+| Líneas de Python en `backend/tests` | <!-- metric:py_test_lines -->11353<!-- /metric --> |
 | Líneas de TypeScript del frontend | <!-- metric:ts_lines -->5205<!-- /metric --> |
-| Módulos de Python no vacíos en `backend/app` | <!-- metric:py_app_modules -->63<!-- /metric --> |
+| Módulos de Python no vacíos en `backend/app` | <!-- metric:py_app_modules -->65<!-- /metric --> |
 | Operaciones HTTP en OpenAPI | <!-- metric:http_operations -->53<!-- /metric --> |
 | Rutas en OpenAPI | <!-- metric:http_paths -->48<!-- /metric --> |
-| Herramientas del servidor MCP de TuyOS | <!-- metric:agent_mcp_tools -->19<!-- /metric --> |
+| Herramientas del servidor MCP de TuyOS | <!-- metric:agent_mcp_tools -->22<!-- /metric --> |
 | Herramientas del asistente de chat (de ellas, con Dropi) | <!-- metric:assistant_tools -->7<!-- /metric --> (<!-- metric:assistant_dropi_tools -->3<!-- /metric -->) |
 | Funciones registradas en el worker | <!-- metric:worker_jobs -->19<!-- /metric --> |
 | Entradas de cron del worker | <!-- metric:cron_entries -->13<!-- /metric --> |
@@ -217,7 +217,7 @@ Todas salen de comandos; `make verify` las recalcula y falla si algún valor de 
 Notas para leerlas bien:
 
 - Las líneas se cuentan con `wc -l`: incluyen líneas en blanco y comentarios.
-- Los <!-- metric:classifier_cases -->188<!-- /metric --> casos del clasificador están **dentro** de los <!-- metric:tests_collected -->1078<!-- /metric -->: es un solo test parametrizado, uno por línea del fixture.
+- Los <!-- metric:classifier_cases -->188<!-- /metric --> casos del clasificador están **dentro** de los <!-- metric:tests_collected -->1091<!-- /metric -->: es un solo test parametrizado, uno por línea del fixture.
 - Los tests usan SQLite en memoria; en producción la base es Postgres. Las diferencias de motor (por ejemplo, el bloqueo de fila de `send_confirmation`) no se ejercitan con SQLite.
 - El frontend no tiene tests automáticos (<!-- metric:frontend_spec_files -->0<!-- /metric -->). Lo único que se comprueba del frontend en CI es que compila.
 

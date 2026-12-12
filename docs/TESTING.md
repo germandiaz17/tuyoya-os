@@ -4,7 +4,7 @@ Este documento explica cómo correr las pruebas del backend, con qué dobles cor
 
 ## Resumen
 
-- <!-- metric:tests_collected -->1078<!-- /metric --> casos recolectados en <!-- metric:test_files -->56<!-- /metric --> archivos de `backend/tests/`.
+- <!-- metric:tests_collected -->1091<!-- /metric --> casos recolectados en <!-- metric:test_files -->57<!-- /metric --> archivos de `backend/tests/`.
 - <!-- metric:classifier_cases -->188<!-- /metric --> de esos casos son un solo test parametrizado (`tests/test_dropi_status.py::test_every_dropi_status_is_classified_or_informational`): uno por cada línea del fixture `backend/tests/fixtures/dropi_statuses.txt`, que son los textos de estado reales de Dropi. No son 188 escenarios distintos: es una sola comprobación repetida sobre cada texto.
 - Los tests no usan red ni secretos. La base es SQLite en memoria; en producción es Postgres.
 - Frontend: <!-- metric:frontend_spec_files -->0<!-- /metric --> archivos de prueba. El frontend solo se comprueba compilando (`make build`).
@@ -63,6 +63,7 @@ La tabla lista todos los archivos recolectados; `make verify` la compara con `py
 |---|---|---|
 | `tests/test_ack.py` | 4 | El acuse de confirmación se encola una sola vez; un texto libre no lo envía. |
 | `tests/test_agent_orders.py` | 8 | Acciones de agentes sobre pedidos: aviso una sola vez, solo plantillas del dueño, cancelar solo antes del envío, no tocar pedidos despachados, ediciones. |
+| `tests/test_agent_duet.py` | 13 | Agente proactivo Duet: `pendientes` (prioridad, orden y memoria de lo ya reportado), `reintentar` (Dropi, mensaje y confirmación como el panel, firmado por el agente, sin tocar pedidos despachados) y `brief_diario`. |
 | `tests/test_assistant.py` | 18 | Asistente de chat: respuesta a texto libre, datos completados, confirmación por texto, cancelación pasa a una persona, tope de 6 rondas, texto de respaldo. |
 | `tests/test_assistant_tools.py` | 17 | Herramientas del asistente: cotizar, estado del envío, confirmar con reglas de riesgo, pasar a humano, herramientas de Dropi solo con el MCP conectado; un «sí» con cancelar, devolver, cambiar o un número no confirma. |
 | `tests/test_auth.py` | 4 | Token firmado y manipulado, rutas protegidas, inicio de sesión correcto e incorrecto. |

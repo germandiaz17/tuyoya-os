@@ -8,15 +8,20 @@ product list. On the owner's explicit order in chat they can also send an approv
 notice to a customer (`enviar_aviso`) and confirm or cancel an order that has not shipped yet
 (`cambiar_estado_pedido`). Every one of those actions is signed with the agent's name in the
 order history. They never publish anything: the owner does that.
+For the proactive agent (Duet): `pendientes` is the cheap check of what needs attention (with a
+per-agent cursor, no network calls), `brief_diario` the compact numbers of the morning brief and
+`reintentar` the retry of a failed Dropi creation, WhatsApp message or confirmation, only with
+the owner's approval (same logic as the panel, in app/services/order_actions.py).
 Invariants:
-- 18 tools (`@mcp.tool`); their descriptions are explicit and are what the agent reads.
+- 22 tools (`@mcp.tool`); their descriptions are explicit and are what the agent reads.
 - Orders are read-only for agents except the explicit actions above; shipped orders cannot
   be touched.
-Tests: tests/test_agent_orders.py, tests/test_board.py
+Tests: tests/test_agent_orders.py, tests/test_agent_duet.py, tests/test_board.py
 """
 
 import hmac
 from collections import Counter
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from mcp.server import MCPServer
@@ -29,10 +34,11 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Order, OrderStatus, TaskStatus
 from app.queue import get_queue
-from app.services import board
+from app.services import board, pending
 from app.services.board import BoardError
 from app.services.notices import NoticeError, recently_noticed, send_notice
 from app.services.novelty import duplicate_reason, is_duplicate_link, novelty_action
+from app.services.order_actions import ActionError, resend_confirmation, retry_dropi, retry_message
 from app.services.orders import add_event, edit_order, set_status
 from app.services.push import send_push
 from app.services.review import review
@@ -52,6 +58,10 @@ Trabajas como uno de los agentes de TuyoYa AI. Reglas:
   `cambiar_estado_pedido` (confirmar o cancelar un pedido que aún no se despacha) y
   `editar_pedido` (unidades, total o dirección cuando Shopify no deja editar). Nunca las
   uses por iniciativa propia; después reporta a Germán qué hiciste y con qué pedido.
+- Para revisar qué cambió usa `pendientes` en cada revisión periódica (no `listar_pedidos`): es
+  barata y con `solo_nuevos` solo te trae lo que no has reportado. `brief_diario` es para el
+  resumen de la mañana. `reintentar` (Dropi, mensaje o confirmación) solo con la aprobación de
+  Germán, nunca por iniciativa propia.
 - Responde y escribe en español."""
 
 mcp = MCPServer(name="TuyOS", instructions=INSTRUCTIONS)
@@ -481,6 +491,149 @@ async def ver_transportadoras() -> dict[str, Any]:
 
     async with SessionLocal() as session:
         return await carriers.compute_report(session, get_settings())
+
+
+@mcp.tool(description="La forma barata de saber qué necesita atención de Germán, en una sola "
+          "pasada y sin llamar a Dropi: excepciones (comprador riesgoso, posible duplicado), "
+          "novedades con su acción exacta, pedidos en oficina, pedidos sin respuesta hace más de "
+          "24 h, mensajes de WhatsApp fallidos, pedidos que Dropi no creó, stock crítico o en "
+          "riesgo y tareas esperando su aprobación. Cada ítem trae `clave`, `prioridad` (alta, "
+          "media, baja), `resumen`, `accion_sugerida` y `herramienta` (la de TuyOS que usarías; "
+          "vacía si se hace en Dropi o lo hace Germán). Úsala en cada revisión periódica en vez de "
+          "listar_pedidos. Con `solo_nuevos` (por defecto) devuelve solo lo que no le habías "
+          "reportado a este `agente` y recuerda lo reportado; con solo_nuevos=false devuelve "
+          "todo y no mueve esa memoria. `abiertos` y `por_tipo` cuentan todo lo abierto.")
+async def pendientes(agente: str = "Duet", solo_nuevos: bool = True) -> dict[str, Any]:
+    name = _agent(agente)
+    async with SessionLocal() as session:
+        return await pending.report(session, get_settings(), name, solo_nuevos)
+
+
+@mcp.tool(description="Reintenta algo que falló. SOLO cuando Germán lo aprueba en el chat (o en "
+          "Duet); nunca por iniciativa propia. `que`: 'dropi' (Dropi no creó el pedido: lo vuelve "
+          "a confirmado y TuyOS lo crea sin duplicar), 'mensaje' (reenvía el último WhatsApp "
+          "fallido del pedido: avisos y confirmación) o 'confirmacion' (revisa los datos y vuelve "
+          "a mandar la confirmación al cliente). Misma lógica que los botones del panel; no toca "
+          "pedidos despachados ni cerrados. Queda firmado con tu nombre en el historial. "
+          "`pedido`: número de Shopify (#1105), id de Dropi, guía o celular.")
+async def reintentar(agente: str, pedido: str, que: str) -> dict[str, Any]:
+    name = _agent(agente)
+    kind = que.strip().lower()
+    if kind not in ("dropi", "mensaje", "confirmacion"):
+        return {"ok": False, "mensaje": "`que` debe ser 'dropi', 'mensaje' o 'confirmacion'"}
+    async with SessionLocal() as session:
+        order = await _find_order(session, pedido)
+        if order is None:
+            return {"ok": False, "mensaje": f"no encontré en TuyOS el pedido {pedido}"}
+        label = order.shopify_name
+        try:
+            if kind == "dropi":
+                retry_dropi(order, agent=name)
+                await session.commit()
+                done = (f"el pedido {label} volvió a 'confirmado': TuyOS lo crea en Dropi en "
+                        "menos de un minuto (antes pregunta si ya existe)")
+            elif kind == "confirmacion":
+                await resend_confirmation(session, order, get_settings(), get_queue(), name)
+                done = f"confirmación de {label} en cola: sale al cliente en breve"
+            else:
+                await session.refresh(order, ["messages"])
+                done = f"{label}: " + await retry_message(
+                    session, order, get_settings(), get_queue(), name
+                )
+        except ActionError as exc:
+            return {"ok": False, "mensaje": f"{label}: {exc.detail}"}
+        return {"ok": True, "mensaje": done}
+
+
+def _day_of(moment: datetime) -> str:
+    """Bogotá calendar date (ISO) of a stored moment (naive means UTC)."""
+    from app.services.meta_ads import BOGOTA
+
+    moment = moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+    return moment.astimezone(BOGOTA).date().isoformat()
+
+
+def _bogota_day(day: date) -> tuple[datetime, datetime]:
+    from app.services.meta_ads import BOGOTA
+
+    start = datetime(day.year, day.month, day.day, tzinfo=BOGOTA).astimezone(UTC)
+    return start, start + timedelta(days=1)
+
+
+@mcp.tool(description="Números compactos para el resumen de la mañana, en una sola llamada y sin "
+          "red: hoy y ayer (hora de Bogotá) con pedidos creados, confirmados, despachados, "
+          "entregados y devueltos; novedades abiertas; pendientes de prioridad alta; últimos 7 "
+          "días con ganancia real, ventas efectivas (entregadas), gasto de Meta, ROAS real vs el "
+          "de Meta y el veredicto por producto; y el stock de los productos en riesgo, crítico o "
+          "agotado con sus días restantes. No trae listas de pedidos: para el detalle usa "
+          "pendientes.")
+async def brief_diario() -> dict[str, Any]:
+    from app.models import OrderEvent
+    from app.services import metrics, stock
+    from app.services.meta_ads import today_bogota
+
+    settings = get_settings()
+    now = datetime.now(UTC)
+    today = today_bogota(now)
+    days = {"hoy": today, "ayer": today - timedelta(days=1)}
+    low, _ = _bogota_day(days["ayer"])
+    _, high = _bogota_day(today)
+    moves = {"confirmed": "confirmados", "dispatched": "despachados", "in_transit": "despachados",
+             "delivered": "entregados", "returned": "devueltos"}
+    async with SessionLocal() as session:
+        created = (await session.execute(
+            select(Order.id, Order.created_at)
+            .where(Order.created_at >= low, Order.created_at < high, Order.is_test.is_(False))
+        )).all()
+        events = (await session.execute(
+            select(OrderEvent.order_id, OrderEvent.created_at, OrderEvent.data)
+            .join(Order, Order.id == OrderEvent.order_id)
+            .where(OrderEvent.type == "status_changed", OrderEvent.created_at >= low,
+                   OrderEvent.created_at < high, Order.is_test.is_(False))
+        )).all()
+        seen: dict[tuple[str, str], set[int]] = {}
+        for order_id, at, data in events:
+            word = moves.get((data or {}).get("to"))
+            if word:
+                seen.setdefault((_day_of(at), word), set()).add(order_id)
+        resumen_dias = {}
+        for label, day in days.items():
+            iso = day.isoformat()
+            row = {"fecha": iso, "pedidos_creados": sum(1 for _, at in created
+                                                       if _day_of(at) == iso)}
+            row.update({w: len(seen.get((iso, w), ())) for w in
+                        ("confirmados", "despachados", "entregados", "devueltos")})
+            resumen_dias[label] = row
+        novedades = len((await session.execute(
+            select(Order.id).where(Order.status == OrderStatus.INCIDENT)
+        )).all())
+        items = await pending.build(session, settings, now)
+        data = await metrics.compute(session, settings, today - timedelta(days=6), today, now)
+        assessment = await stock.assess(session, settings, now)
+    totals = data["totals"]
+    return {
+        **resumen_dias,
+        "novedades_abiertas": novedades,
+        "pendientes_alta": sum(1 for i in items if i["prioridad"] == "alta"),
+        "ultimos_7_dias": {
+            "desde": data["period"]["from"], "hasta": data["period"]["to"],
+            "ganancia_real": totals["profit_real"],
+            "ventas_efectivas": totals["revenue_delivered"],
+            "gasto_meta": totals["spend"],
+            "roas_real": totals["roas_real"],
+            "roas_meta": totals["meta_roas"],
+            "productos": [
+                {"producto": p["name"], "veredicto": p["verdict"], "ganancia_real": p["profit_real"]}
+                for p in data["products"] if p["verdict"] != "sin datos"
+            ],
+        },
+        "stock": [
+            {"producto": p["name"], "nivel": p["level"], "dias_restantes": p["days_left"],
+             "unidades": p["stock"]}
+            for p in assessment["products"] if p["level"] in stock.BAD
+        ],
+        "revisado_en": now.isoformat(),
+    }
 
 
 @mcp.tool(description="Lista los productos con su etapa y datos.")

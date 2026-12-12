@@ -33,7 +33,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | File | Lines | What it is |
 | --- | ---: | --- |
 | `backend/app/__init__.py` | 0 | (empty package marker) |
-| `backend/app/agent_mcp.py` | 547 | TuyOS MCP server: how the TuyoYa AI agents (Claude) work on TuyOS. |
+| `backend/app/agent_mcp.py` | 700 | TuyOS MCP server: how the TuyoYa AI agents (Claude) work on TuyOS. |
 | `backend/app/auth.py` | 54 | Panel authentication: one admin password -> short-lived signed bearer token. |
 | `backend/app/cli.py` | 486 | Operator commands. |
 | `backend/app/config.py` | 277 | Runtime settings: one `Settings` class read from environment variables and `.env`. |
@@ -55,7 +55,7 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/api/demo.py` | 583 | Demo mode control API (/api/demo/*). |
 | `backend/app/api/integrations.py` | 273 | Integrations panel: what is connected, and the Dropi MCP OAuth login (connect / callback / disconnect / test). |
 | `backend/app/api/metrics.py` | 92 | Metrics API: real numbers per product, campaign assignment and a manual Meta sync. |
-| `backend/app/api/orders.py` | 513 | Orders API for the panel: list, summary, detail, data fixes, manual actions and notices. |
+| `backend/app/api/orders.py` | 501 | Orders API for the panel: list, summary, detail, data fixes, manual actions and notices. |
 | `backend/app/api/params.py` | 16 | Shared path/query parameter types for the panel API. |
 | `backend/app/api/push.py` | 89 | Web Push API: VAPID public key, browser subscription and a test notification. |
 | `backend/app/api/stock.py` | 45 | Stock thermometer API: days of supplier stock left per product, and a manual refresh. |
@@ -92,7 +92,9 @@ Para el contrato HTTP completo: `docs/openapi.json` (<!-- metric:http_operations
 | `backend/app/services/metrics.py` | 655 | Metrics: real numbers per product and in total, from Shopify, Dropi and Meta. |
 | `backend/app/services/notices.py` | 91 | Send a customer notice template (novedad, dirección, guía, reparto...) for one order. |
 | `backend/app/services/novelty.py` | 154 | Delivery incidents (novedades): what the customer answered and the exact next action. |
+| `backend/app/services/order_actions.py` | 168 | Order actions shared by the panel API and the agent MCP tools (retry in Dropi, resend). |
 | `backend/app/services/orders.py` | 156 | Order persistence helpers: event log, status changes, Shopify upsert and manual edits. |
+| `backend/app/services/pending.py` | 270 | What needs the owner's attention, in one cheap pass (for the proactive agent Duet). |
 | `backend/app/services/push.py` | 139 | Phone notifications (Web Push). |
 | `backend/app/services/reply_fallback.py` | 140 | Deterministic reading of a customer's reply when the AI assistant is down (pure, no I/O). |
 | `backend/app/services/requeue.py` | 48 | Safety net for orders that were stored but never queued. |

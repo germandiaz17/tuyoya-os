@@ -4,7 +4,7 @@
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Angular](https://img.shields.io/badge/frontend-Angular-dd0031)
-![Tests](https://img.shields.io/badge/tests-1078%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1091%20passing-brightgreen)
 
 Centro de operaciones para tiendas de dropshipping contraentrega en Colombia: recibe el pedido de Shopify, lo valida, pide la confirmación al cliente por WhatsApp, lo crea (o lo encuentra) en Dropi mediante el **MCP de Dropi** y sigue el envío hasta la entrega.
 
@@ -19,7 +19,7 @@ Repositorio: https://github.com/germandiaz17/tuyoya-os
 - **Stock thermometer:** every 3 h it reads the supplier's stock through `list_products` and shows days of coverage per product (and per variation), the run-out date, a level (Sano, Atento, Riesgo, Crítico, Agotado) and a push alert when it gets worse. Stock in dropshipping belongs to the supplier and is shared with every seller, so "% of initial stock" would mislead. See [section 6](#6-reglas-de-negocio).
 - **Métricas (command center):** joins Shopify sales, Dropi outcomes (delivered, returned, in transit) and Meta Marketing API spend (hourly, read-only `ads_read` token) into real profit, effective CPA and a scale / keep / review verdict per product, next to Meta's own numbers. See [section 6](#6-reglas-de-negocio).
 - **Robust egress:** the SOCKS proxy that gives Dropi calls a fixed IP (through a VPS) reconnects forever with backoff, after a real incident where it crash-looped after a reboot without network. See [section 9](#9-errores-de-dropi-y-caída-de-la-sesión).
-- **Tests:** <!-- metric:tests_collected -->1078<!-- /metric --> backend cases (<!-- metric:classifier_cases -->188<!-- /metric --> of them walk every real Dropi status text), no network or secrets needed. <!-- metric:frontend_spec_files -->0<!-- /metric --> frontend tests. The PWA is installable with Web Push but has no offline cache.
+- **Tests:** <!-- metric:tests_collected -->1091<!-- /metric --> backend cases (<!-- metric:classifier_cases -->188<!-- /metric --> of them walk every real Dropi status text), no network or secrets needed. <!-- metric:frontend_spec_files -->0<!-- /metric --> frontend tests. The PWA is installable with Web Push but has no offline cache.
 - **What is still missing from the MCP:** confirming an order, solving novelties, opening support cases, structured novelty data, descriptive errors, a wallet/movements tool (real freight charged per order) and a stock-history tool. See [section 10](#10-herramientas-que-le-faltan-al-mcp-de-dropi).
 - The code and identifiers are in English; the panel and the customer messages are in Spanish (Colombia).
 
@@ -35,7 +35,7 @@ Repositorio: https://github.com/germandiaz17/tuyoya-os
 - **Protege el margen:** revisa el riesgo de devolución (R3, R4 y R6, con datos de Dropi) para decidir si se despacha, sin dejar de escribirle al cliente, y busca el pedido en Dropi antes de crearlo, porque la app de Shopify puede haberlo subido ya.
 - **Termómetro de stock:** cuántos días de operación quedan con el stock del proveedor en Dropi, por producto y por variación, con fecha de agotamiento y aviso al celular cuando empeora, para pausar la campaña a tiempo.
 - **Métricas:** ventas (Shopify), resultado (Dropi) y gasto (Meta) en un solo lugar: ganancia real y proyectada, CPA efectivo y un veredicto por producto (escalar, mantener, revisar).
-- **Verificable:** <!-- metric:tests_collected -->1078<!-- /metric --> casos de prueba del backend sin red ni secretos, una demo completa en dos comandos y documentos cuyas rutas, símbolos y números se comprueban con un script.
+- **Verificable:** <!-- metric:tests_collected -->1091<!-- /metric --> casos de prueba del backend sin red ni secretos, una demo completa en dos comandos y documentos cuyas rutas, símbolos y números se comprueban con un script.
 - **Límites declarados:** sin tests de frontend, PWA sin caché offline, confirmar en Dropi y resolver novedades siguen siendo pasos manuales (el MCP no tiene esas herramientas), y el flete de las métricas es la cotización, no el cobro de la wallet de Dropi (el MCP no tiene herramienta de wallet). Detalle en [EVALUATION.md](EVALUATION.md#7-limitaciones).
 
 ## Por qué es técnicamente difícil
@@ -70,7 +70,7 @@ TuyOS automatiza ese camino y protege el margen:
 - **Mide el stock del proveedor (página Stock):** en dropshipping el stock es del proveedor y lo comparten todos los vendedores, así que un porcentaje del stock inicial no dice nada. Cada 3 horas TuyOS lee el stock en Dropi (`list_products` con `get_stock`), lo guarda y calcula los **días de cobertura**: (stock − unidades de tus pedidos que aún no están en Dropi) ÷ la mayor entre lo que baja el stock del proveedor por día (sin contar reposiciones) y lo que vendes tú por día. Cada producto, y cada variación de los productos con tallas o colores, queda en Sano, Atento, Riesgo, Crítico o Agotado, con la fecha estimada de agotamiento (hora de Bogotá) y la acción sugerida; si empeora a riesgo o peor, o si se recupera, llega un aviso al teléfono para pausar la campaña de Meta a tiempo. También hay una tarjeta en **Hoy**.
 - **Muestra el negocio real (página Métricas):** cruza las ventas de Shopify, el resultado de Dropi (entregados, devoluciones, en camino) y el gasto de Meta (API de Marketing, cada hora, token de solo lectura) para decir, por producto y en total, cuánto se ganó de verdad, cuánto cuesta cada pedido entregado y si conviene escalar, mantener o revisar la campaña. Junto a eso están las métricas propias de Meta (CPM, CTR, CPC, frecuencia, CPA y ROAS de Meta) para compararlas con las reales. Tarjeta en **Hoy**.
 - **Estudia las transportadoras (página Transportadoras):** cada día (04:10, hora de Bogotá) TuyOS lee de Dropi el historial de pedidos (`list_orders`, ventanas de 90 días) y lo guarda en `carrier_outcomes`. Con eso calcula, por transportadora, entregas, devoluciones, novedades, recuperación de novedades, oficina, días y flete, y una **probabilidad de entrega suavizada** (pocos envíos pesan poco: 2 de 2 no le gana a 80 de 100) por ciudad, departamento y país. Al elegir la transportadora de un pedido se usa la de mayor probabilidad de entrega (política `CARRIER_POLICY`), no la más barata, y el pedido guarda el motivo en español.
-- Expone un servidor MCP propio para que agentes de IA consulten y operen TuyOS, incluido el stock (`ver_stock`), las métricas (`ver_metricas`) y las transportadoras (`ver_transportadoras`).
+- Expone un servidor MCP propio para que agentes de IA consulten y operen TuyOS, incluido el stock (`ver_stock`), las métricas (`ver_metricas`) y las transportadoras (`ver_transportadoras`). Para el agente proactivo Duet suma tres: `pendientes` (qué necesita atención, priorizado y solo lo nuevo, sin llamar a Dropi), `brief_diario` (los números del resumen de la mañana) y `reintentar` (Dropi, mensaje o confirmación, solo con la aprobación de Germán).
 
 ## 2. Arquitectura
 
@@ -344,7 +344,7 @@ cd backend && python -m venv .venv && . .venv/bin/activate && pip install -e ".[
 cd frontend && npm ci && npx ng build
 ```
 
-Las pruebas del backend (<!-- metric:tests_collected -->1078<!-- /metric --> casos, <!-- metric:classifier_cases -->188<!-- /metric --> de ellos del clasificador de estados) corren sin red ni secretos: base SQLite en memoria y un conector MCP falso. El frontend no tiene pruebas automáticas (<!-- metric:frontend_spec_files -->0<!-- /metric -->); solo se comprueba que compila. Detalle en [docs/TESTING.md](docs/TESTING.md).
+Las pruebas del backend (<!-- metric:tests_collected -->1091<!-- /metric --> casos, <!-- metric:classifier_cases -->188<!-- /metric --> de ellos del clasificador de estados) corren sin red ni secretos: base SQLite en memoria y un conector MCP falso. El frontend no tiene pruebas automáticas (<!-- metric:frontend_spec_files -->0<!-- /metric -->); solo se comprueba que compila. Detalle en [docs/TESTING.md](docs/TESTING.md).
 
 ## 9. Errores de Dropi y caída de la sesión
 

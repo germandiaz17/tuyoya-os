@@ -6,7 +6,13 @@ from sqlalchemy import select
 
 from app import worker
 from app.models import Message, MessageDirection, Order
-from tests.test_whatsapp import _settings_override, inbound_payload, make_order, sign, wa_settings  # noqa: F401
+from tests.test_whatsapp import (  # noqa: F401
+    _settings_override,
+    inbound_payload,
+    make_order,
+    sign,
+    wa_settings,
+)
 
 
 class FakeText:
